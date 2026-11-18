@@ -120,15 +120,15 @@ class ShengKeyboardCover : public IOHIDDevice {
     struct wn8030_gesture gesture = {};
     // The last keyboard report from the cover, to put the swipe's shortcut on top of the keys held.
     uint8_t heldKeys[WN8030_KEYBOARD_REPORT] = {WN8030_KEYBOARD_ID};
-    // The first touchpad reports with more than the three contacts the cover holds fingers for, and the one after each, in the log.
-    unsigned wideLogged = 0;
-    bool logNext = false;
+    // In the log, as the device takes them (wn8030_touchpad_report processed them): the first touchpad reports with more than the
+    // three contacts the cover holds fingers for, and the reports that ended the first swipes, each with the report after it.
+    unsigned wideLogged = 0, endsLogged = 0;
+    const char *nextMark = nullptr;   // the marker of the next report, which follows one logged
 
-    void logTouchpad(const uint8_t *bytes, bool next) {
+    void logTouchpad(const uint8_t *bytes, const char *mark) {
         char hex[2 * WN8030_TOUCHPAD_REPORT + 1];
         for (unsigned i = 0; i < WN8030_TOUCHPAD_REPORT; ++i) snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
-        IOLog("sheng keyboard: touchpad report with %u contacts%s: %s\n", bytes[WN8030_TOUCHPAD_REPORT - 1],
-              next ? " (the one after)" : "", hex);
+        IOLog("sheng keyboard: touchpad report (processed) with %u contacts%s: %s\n", bytes[WN8030_TOUCHPAD_REPORT - 1], mark, hex);
     }
 
     // ShengTouchpadTiming, for `ioreg -r -c ShengKeyboardCover`: 32-bit little-endian words, layout 1, the touchpad reports, the
@@ -147,6 +147,7 @@ class ShengKeyboardCover : public IOHIDDevice {
 
     // Hands one report to the system; the report is copied before the gate runs.
     void deliver(const uint8_t *bytes, uint32_t length) {
+        if (!length || length > kLongestReport) return;
         uint8_t copy[kLongestReport];
         memcpy(copy, bytes, length);
         gate->runAction(&ShengKeyboardCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));
@@ -183,25 +184,35 @@ public:
             if (length != WN8030_TOUCHPAD_REPORT) return;
             uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
             const uint32_t now = static_cast<uint32_t>(ns / 1000000);
-            if (logNext) {logNext = false; logTouchpad(bytes, true);}
-            else if (bytes[WN8030_TOUCHPAD_REPORT - 1] > kMaxContacts && wideLogged < 4) {
-                ++wideLogged; logNext = true; logTouchpad(bytes, false);
-            }
             enum wn8030_gesture_action action = Wn8030GestureNone;
-            if (wn8030_gesture_report(&gesture, bytes, now, &action)) {
+            const uint32_t ends = gesture.ends;
+            const int swiped = wn8030_gesture_report(&gesture, bytes, now, &action);
+            // What the log keeps of this report (wideLogged, endsLogged): the end of a swipe before a wide report.
+            const char *mark = nextMark;
+            nextMark = nullptr;
+            if (gesture.ends != ends && endsLogged < 4) {++endsLogged; mark = " (swipe end)"; nextMark = " (after the end)";}
+            else if (!mark && bytes[WN8030_TOUCHPAD_REPORT - 1] > kMaxContacts && wideLogged < 4) {
+                ++wideLogged; mark = ""; nextMark = " (the one after)";
+            }
+            if (mark) logTouchpad(bytes, mark);
+            if (swiped) {
                 // The swipe is not the pointer's, but a button held by a finger from before it is let go of.
                 const uint8_t none[WN8030_TOUCHPAD_REPORT] = {kTouchpadId};
                 const unsigned idle = wn8030_pointer_report_at(&pointer, none, now, moved);
                 if (idle) deliver(moved, idle);
                 publishTiming(now);
-                uint8_t press[WN8030_KEYBOARD_REPORT], release[WN8030_KEYBOARD_REPORT];
-                if (action != Wn8030GestureNone && wn8030_shortcut_reports(heldKeys, wn8030_gesture_usage(action), press, release)) {
-                    deliver(press, sizeof press);
-                    deliver(release, sizeof release);
+                if (action != Wn8030GestureNone) {
+                    // Control and the arrow on top of the keys held; with all six key slots taken there is no room for the arrow.
+                    static const char *const kActions[] = {"", "next space", "previous space", "Mission Control"};
+                    uint8_t press[WN8030_KEYBOARD_REPORT], release[WN8030_KEYBOARD_REPORT];
+                    const bool sent = wn8030_shortcut_reports(heldKeys, wn8030_gesture_usage(action), press, release);
+                    if (sent) {
+                        deliver(press, sizeof press);
+                        deliver(release, sizeof release);
+                    }
+                    IOLog("sheng keyboard: four-finger swipe, %s%s (swipes %u, wide reports %u)\n", kActions[action],
+                          sent ? "" : ", not sent", gesture.swipes, gesture.wide);
                 }
-                if (action == Wn8030GestureNext) IOLog("sheng keyboard: four-finger swipe, %s\n", "next space");
-                else if (action == Wn8030GesturePrevious) IOLog("sheng keyboard: four-finger swipe, %s\n", "previous space");
-                else if (action == Wn8030GestureMissionControl) IOLog("sheng keyboard: four-finger swipe, %s\n", "Mission Control");
                 return;
             }
             length = wn8030_pointer_report_at(&pointer, bytes, now, moved);

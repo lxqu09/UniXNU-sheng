@@ -54,7 +54,7 @@ int main() {
     }
     failCapacity = failGateAdd = failSuperStart = false;
     auto cover = new ShengKeyboardCover; CHECK(cover->start(&provider));
-    const unsigned allocated = allocations;
+    unsigned allocated = allocations;
     const uint8_t key[9] = {5, 2, 0, 4, 0, 0, 0, 0, 0}, consumer[3] = {6, 0xe9, 0};
     for (unsigned i = 0; i < 1000; ++i) {cover->submit(key, sizeof key); cover->submit(consumer, sizeof consumer);}
     CHECK(allocations == allocated && reports.size() == 2000);
@@ -116,7 +116,7 @@ int main() {
     CHECK(words[1] == 6 && words[4 + WN8030_GAP_BUCKETS + 6] == 4321 && reports.size() == beforeTick);   // six touchpad reports so far
     // Four fingers on the touchpad are a swipe, not a pointer. The cover's reports hold three finger slots; pad4 fills all three with
     // contact ids 1, 2 and 3 side by side (X x-100, x, x+100, all at Y y) and states the contact count, which may be 4.
-    auto pad4 = [&](uint64_t ms, uint8_t count, uint16_t x, uint16_t y, uint8_t buttons) {
+    auto pad4 = [&](ShengKeyboardCover *device, uint64_t ms, uint8_t count, uint16_t x, uint16_t y, uint8_t buttons) {
         uint8_t pad[WN8030_TOUCHPAD_REPORT] = {WN8030_TOUCHPAD_ID, buttons};
         for (unsigned f = 0; f < 3; ++f) {
             uint8_t *p = pad + 2 + 6 * f;
@@ -125,59 +125,100 @@ int main() {
         }
         pad[WN8030_TOUCHPAD_REPORT - 1] = count;
         hostClockNs = ms * 1000000;
-        cover->submit(pad, sizeof pad);
+        device->submit(pad, sizeof pad);
     };
-    auto lift = [&](uint64_t ms) {
+    // The fingers leave: a report with a contact count and no contact touching. (A report with count 0 is the rest of a frame and
+    // does not end a swipe.)
+    auto lift = [&](ShengKeyboardCover *device, uint64_t ms) {
         uint8_t pad[WN8030_TOUCHPAD_REPORT] = {WN8030_TOUCHPAD_ID};
+        pad[WN8030_TOUCHPAD_REPORT - 1] = 3;
         hostClockNs = ms * 1000000;
-        cover->submit(pad, sizeof pad);
+        device->submit(pad, sizeof pad);
     };
     auto moves = [&](const std::vector<uint8_t> &r) {   // a pointer report with displacement or scroll
         return r[0] == WN8030_POINTER_ID && (r[2] || r[3] || r[4] || r[5] || r[6] || r[7]);
     };
-    {   // A click held by one finger is released when the swipe starts, not left as a drag.
+    {   // A click held by one finger is released when the swipe starts, not left as a drag, though the pad stays pressed under the
+        // four fingers: one pointer report lets go of the button, and nothing presses it again while the swipe lasts.
         uint8_t one[WN8030_TOUCHPAD_REPORT] = {WN8030_TOUCHPAD_ID, 1, 7, 1, 0xe8, 0x03, 0xe8, 0x03};
         one[WN8030_TOUCHPAD_REPORT - 1] = 1;
         hostClockNs = 14400ull * 1000000;
         cover->submit(one, sizeof one);
         CHECK(reports.back().size() == WN8030_POINTER_REPORT && reports.back()[0] == WN8030_POINTER_ID && reports.back()[1] == 1);
         const size_t before = reports.size();
-        pad4(14413, 4, 1000, 1000, 0);
-        CHECK(reports.size() == before + 1 && reports.back()[0] == WN8030_POINTER_ID && reports.back()[1] == 0 && !moves(reports.back()));
-        lift(14426);
-    }
-    {   // A swipe to the left sends Control + Right Arrow on top of the keys held, then lets go of it.
-        const uint8_t held[9] = {5, 2, 0, 4, 0, 0, 0, 0, 0};
-        cover->submit(held, sizeof held);
-        const size_t before = reports.size();
-        unsigned step = 0;
-        for (int x = 2000; x >= 1400; x -= 50) pad4(14600 + 13 * step++, 4, uint16_t(x), 1000, 0);
-        lift(14600 + 13 * step);
-        const uint8_t press[9] = {5, 3, 0, 4, 0x4f, 0, 0, 0, 0};
-        unsigned keyboards = 0;
+        for (unsigned i = 0; i < 4; ++i) pad4(cover, 14413 + 13 * i, 4, uint16_t(1000 - 20 * i), 1000, 1);
+        lift(cover, 14465);
+        unsigned pointers = 0;
         for (size_t i = before; i < reports.size(); ++i) {
-            CHECK(!moves(reports[i]));
-            if (reports[i][0] != WN8030_KEYBOARD_ID) continue;
-            CHECK(reports[i] == std::vector<uint8_t>(keyboards ? held : press, (keyboards ? held : press) + 9));
-            ++keyboards;
+            CHECK(reports[i][0] == WN8030_POINTER_ID && reports[i][1] == 0 && !moves(reports[i]));
+            ++pointers;
         }
-        CHECK(keyboards == 2);
-        CHECK(std::count(logLines.begin(), logLines.end(), "sheng keyboard: four-finger swipe, next space\n") == 1);
-        // The first four wide reports and the one after each are logged, then no more (the one after is not counted as wide).
-        const auto lines = [](const char *part) {
-            return std::count_if(logLines.begin(), logLines.end(), [&](const std::string &l) {return l.find(part) != std::string::npos;});
+        CHECK(pointers == 1);
+    }
+    {   // Swipes, on a device of their own: what its log keeps of its first wide reports and first swipes, and the recognizer's
+        // counts in the swipe lines, then come from this case alone.
+        auto swiper = new ShengKeyboardCover; CHECK(swiper->start(&provider));
+        allocated = allocations;   // its report buffer; the reports themselves allocate nothing
+        const size_t logged = logLines.size();
+        const auto lines = [&](const char *part) {   // the lines this case logged with part in them
+            return std::count_if(logLines.begin() + logged, logLines.end(),
+                                 [&](const std::string &s) {return s.find(part) != std::string::npos;});
         };
-        CHECK(lines("touchpad report with") == 8 && lines("(the one after)") == 4);
+        const auto first = [&](const char *part) {   // the first of them
+            const auto at = std::find_if(logLines.begin() + logged, logLines.end(),
+                                         [&](const std::string &s) {return s.find(part) != std::string::npos;});
+            return at == logLines.end() ? std::string() : *at;
+        };
+        // 13 reports of four fingers 13 ms apart from (x, y), moving (dx, dy) each, then the fingers leave. Every report the device
+        // sends meanwhile is a keyboard report (the pointer has nothing to let go of); they are returned.
+        using Reports = std::vector<std::vector<uint8_t>>;
+        auto swipe = [&](uint64_t ms, int x, int y, int dx, int dy) {
+            const size_t before = reports.size();
+            for (int i = 0; i < 13; ++i) pad4(swiper, ms + 13 * i, 4, uint16_t(x + dx * i), uint16_t(y + dy * i), 0);
+            lift(swiper, ms + 13 * 13);
+            for (size_t i = before; i < reports.size(); ++i) CHECK(reports[i][0] == WN8030_KEYBOARD_ID && reports[i].size() == 9);
+            return Reports(reports.begin() + before, reports.end());
+        };
+        const uint8_t held[9] = {5, 2, 0, 4, 0, 0, 0, 0, 0}, none[9] = {5}, full[9] = {5, 0, 0, 4, 5, 6, 7, 8, 9};
+        // To the left: Control + Right Arrow (next space) on top of the keys held, then the keys held again.
+        swiper->submit(held, sizeof held);
+        CHECK(swipe(20000, 2000, 1000, -50, 0) == (Reports{{5, 3, 0, 4, 0x4f, 0, 0, 0, 0}, {5, 2, 0, 4, 0, 0, 0, 0, 0}}));
+        // To the right: Control + Left Arrow (previous space). Up: Control + Up Arrow (Mission Control).
+        swiper->submit(none, sizeof none);
+        CHECK(swipe(21000, 1000, 1000, 50, 0) == (Reports{{5, 1, 0, 0x50, 0, 0, 0, 0, 0}, {5, 0, 0, 0, 0, 0, 0, 0, 0}}));
+        CHECK(swipe(22000, 1500, 800, 0, 40) == (Reports{{5, 1, 0, 0x52, 0, 0, 0, 0, 0}, {5, 0, 0, 0, 0, 0, 0, 0, 0}}));
+        // With all six key slots taken there is no room for the arrow: nothing is sent, and the swipe line says so.
+        swiper->submit(full, sizeof full);
+        CHECK(swipe(23000, 2000, 1000, -50, 0).empty());
+        swiper->submit(none, sizeof none);
+        CHECK(swipe(24000, 2000, 1000, -50, 0).size() == 2);   // a fifth swipe
+        // Each swipe line carries the swipes and the wide reports (contact count above three) the recognizer has counted: 13 wide
+        // reports a swipe, the action on the 11th (12th up).
+        CHECK(lines("sheng keyboard: four-finger swipe") == 5);
+        CHECK(lines("sheng keyboard: four-finger swipe, next space (swipes 1, wide reports 11)\n") == 1);
+        CHECK(lines("sheng keyboard: four-finger swipe, previous space (swipes 2, wide reports 24)\n") == 1);
+        CHECK(lines("sheng keyboard: four-finger swipe, Mission Control (swipes 3, wide reports 38)\n") == 1);
+        CHECK(lines("sheng keyboard: four-finger swipe, next space, not sent (swipes 4, wide reports 50)\n") == 1);
+        CHECK(lines("sheng keyboard: four-finger swipe, next space (swipes 5, wide reports 63)\n") == 1);
+        // The touchpad reports as the device took them (processed): the first four wide ones and the one after each (which is not
+        // counted as wide), all in the first swipe; then the report that ended each of the first four swipes and the one after it.
+        CHECK(lines("sheng keyboard: touchpad report (processed) with ") == 16);
+        CHECK(lines(" contacts: ") == 4 && lines(" (the one after): ") == 4);
+        CHECK(lines(" (swipe end): ") == 4 && lines(" (after the end): ") == 4);
+        CHECK(first(" contacts: ") == "sheng keyboard: touchpad report (processed) with 4 contacts: 190007016c07e8030702d007e80307033408e80304\n");
+        CHECK(first(" (swipe end): ") == "sheng keyboard: touchpad report (processed) with 3 contacts (swipe end): 19" + std::string(38, '0') + "03\n");
+        CHECK(first(" (after the end): ") == "sheng keyboard: touchpad report (processed) with 4 contacts (after the end): 190007018403e8030702e803e80307034c04e80304\n");
+        swiper->stop(&provider); swiper->release();
     }
     {   // Three fingers still scroll.
         bool scrolled = false;
         for (unsigned i = 0; i < 5; ++i) {
             const size_t before = reports.size();
-            pad4(15000 + 13 * i, 3, 1000, uint16_t(1000 + 50 * i), 0);
+            pad4(cover, 15000 + 13 * i, 3, 1000, uint16_t(1000 + 50 * i), 0);
             for (size_t j = before; j < reports.size(); ++j) scrolled = scrolled || (reports[j][0] == WN8030_POINTER_ID && reports[j][6]);
         }
         CHECK(scrolled);
-        lift(15100);
+        lift(cover, 15100);
     }
     const uint8_t released[9] = {5, 0, 0, 0, 0, 0, 0, 0, 0};
     cover->submit(released, sizeof released);

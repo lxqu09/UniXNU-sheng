@@ -291,7 +291,7 @@ int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN803
     const uint32_t count = touchpad[WN8030_TOUCHPAD_REPORT - 1];
     if (count > WN8030_TOUCHPAD_FINGERS) ++g->wide;
     /* A report this long after the one before ends the swipe and is a new report (unsigned: the count may wrap). */
-    if (g->active && now_ms - g->at_ms > WN8030_POINTER_GAP_MS) g->active = 0;
+    if (g->active && now_ms - g->at_ms > WN8030_POINTER_GAP_MS) {g->active = 0; ++g->ends;}
     g->at_ms = now_ms;
     uint32_t fingers = 0;
     uint8_t ids[WN8030_TOUCHPAD_FINGERS] = {0, 0, 0};
@@ -320,7 +320,7 @@ int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN803
         /* A frame's first report with no finger touching: the swipe is over, and this report is still part of it. A report with
          * count 0 is the rest of a frame and never ends it, whatever its contact does (lifted, or a palm wn8030_touchpad_report
          * lifted). */
-        g->active = 0;
+        g->active = 0; ++g->ends;
         return 1;
     }
     /* Other reports (the rest of a frame, fingers lifting, a palm among the contacts) carry no travel. */

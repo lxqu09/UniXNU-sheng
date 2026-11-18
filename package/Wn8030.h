@@ -179,7 +179,8 @@ struct wn8030_gesture {
     int32_t x0, y0;        /* the start: the centre of the fingers when the group began */
     uint32_t at_ms;        /* when the report before arrived */
     uint32_t wide;         /* reports with a contact count above WN8030_TOUCHPAD_FINGERS */
-    uint32_t swipes;       /* actions sent */
+    uint32_t swipes;       /* actions given (one with no free key slot for it is not sent) */
+    uint32_t ends;         /* swipes ended: by a report with a contact count and no finger touching, or by a pause */
 };
 /* Takes every touchpad report (processed by wn8030_touchpad_report) with its arrival time. Returns 1 when the report belongs to a
  * four-finger swipe and the pointer must not use it, 0 when it is the pointer's. *action is the action to send now: at most one per
