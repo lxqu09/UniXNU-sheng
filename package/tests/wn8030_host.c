@@ -468,6 +468,34 @@ int main(int argc, char **argv)
             CHECK(swipe_feed(&g, &t, 4, 3, 3000 - 490, 1000, other, &a) == 1 && a == Wn8030GestureNext);
         }
     }
+    {   /* The keyboard reports a swipe sends: Control plus an arrow, on top of what is held. */
+        CHECK(wn8030_gesture_usage(Wn8030GestureNext) == 0x4f && wn8030_gesture_usage(Wn8030GesturePrevious) == 0x50 &&
+              wn8030_gesture_usage(Wn8030GestureMissionControl) == 0x52 && wn8030_gesture_usage(Wn8030GestureNone) == 0);
+        uint8_t press[WN8030_KEYBOARD_REPORT], release[WN8030_KEYBOARD_REPORT];
+        {   /* no held keys */
+            const uint8_t held[WN8030_KEYBOARD_REPORT] = {5, 0, 0, 0, 0, 0, 0, 0, 0};
+            const uint8_t want[WN8030_KEYBOARD_REPORT] = {5, 0x01, 0, 0x4f, 0, 0, 0, 0, 0};
+            CHECK(wn8030_shortcut_reports(held, 0x4f, press, release) == 1 && memcmp(press, want, sizeof want) == 0 &&
+                  memcmp(release, held, sizeof held) == 0);
+        }
+        {   /* held keys stay */
+            const uint8_t held[WN8030_KEYBOARD_REPORT] = {5, 0x02, 0, 0x04, 0, 0, 0, 0, 0};
+            const uint8_t want[WN8030_KEYBOARD_REPORT] = {5, 0x03, 0, 0x04, 0x50, 0, 0, 0, 0};
+            CHECK(wn8030_shortcut_reports(held, 0x50, press, release) == 1 && memcmp(press, want, sizeof want) == 0 &&
+                  memcmp(release, held, sizeof held) == 0);
+        }
+        {   /* refused: nothing is written */
+            const uint8_t full[WN8030_KEYBOARD_REPORT] = {5, 0, 0, 1, 2, 3, 4, 5, 6};
+            const uint8_t other[WN8030_KEYBOARD_REPORT] = {6, 0, 0, 0, 0, 0, 0, 0, 0};
+            const uint8_t none[WN8030_KEYBOARD_REPORT] = {5, 0, 0, 0, 0, 0, 0, 0, 0};
+            const uint8_t *helds[3] = {full, other, none}; const uint8_t usages[3] = {0x4f, 0x4f, 0};
+            for (int i = 0; i < 3; ++i) {
+                memset(press, 0xee, sizeof press); memset(release, 0xee, sizeof release);
+                CHECK(wn8030_shortcut_reports(helds[i], usages[i], press, release) == 0);
+                for (unsigned k = 0; k < sizeof press; ++k) CHECK(press[k] == 0xee && release[k] == 0xee);
+            }
+        }
+    }
     {   /* The census of the touchpad's reports: contacts with and without confidence, the palms' travel and the kept reports. */
         struct wn8030_census c; memset(&c, 0, sizeof c);
         c.palm_x[0] = c.palm_x[1] = c.palm_y[0] = c.palm_y[1] = -1;

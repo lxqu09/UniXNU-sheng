@@ -186,6 +186,15 @@ struct wn8030_gesture {
 int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
                           enum wn8030_gesture_action *action);
 
+/* The keyboard usage an action sends: Next the right arrow (0x4f), Previous the left arrow (0x50), MissionControl the up arrow (0x52),
+ * None 0. */
+uint8_t wn8030_gesture_usage(enum wn8030_gesture_action action);
+/* The keyboard reports of a shortcut: press is held with left Control (modifier bit 0) added and usage in the first free key slot,
+ * release is held as it is. Returns 1 when both are written; returns 0 and writes nothing when held[0] is not WN8030_KEYBOARD_ID, usage
+ * is 0, or all six key slots are taken. */
+int wn8030_shortcut_reports(const uint8_t held[WN8030_KEYBOARD_REPORT], uint8_t usage,
+                            uint8_t press[WN8030_KEYBOARD_REPORT], uint8_t release[WN8030_KEYBOARD_REPORT]);
+
 /* The reports that release every key, consumer usage and finger (input gated off). */
 void wn8030_release_reports(uint8_t keyboard[WN8030_KEYBOARD_REPORT], uint8_t consumer[WN8030_CONSUMER_REPORT],
                             uint8_t touchpad[WN8030_TOUCHPAD_REPORT]);

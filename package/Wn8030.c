@@ -337,3 +337,26 @@ int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN803
     if (*action != Wn8030GestureNone) {g->fired = 1; ++g->swipes;}
     return 1;
 }
+
+uint8_t wn8030_gesture_usage(enum wn8030_gesture_action action)
+{
+    switch (action) {
+    case Wn8030GestureNext: return 0x4f;
+    case Wn8030GesturePrevious: return 0x50;
+    case Wn8030GestureMissionControl: return 0x52;
+    default: return 0;
+    }
+}
+
+int wn8030_shortcut_reports(const uint8_t held[WN8030_KEYBOARD_REPORT], uint8_t usage,
+                            uint8_t press[WN8030_KEYBOARD_REPORT], uint8_t release[WN8030_KEYBOARD_REPORT])
+{
+    if (held[0] != WN8030_KEYBOARD_ID || !usage) return 0;
+    uint32_t slot = 3;
+    while (slot < WN8030_KEYBOARD_REPORT && held[slot]) ++slot;
+    if (slot == WN8030_KEYBOARD_REPORT) return 0;
+    for (uint32_t i = 0; i < WN8030_KEYBOARD_REPORT; ++i) release[i] = press[i] = held[i];
+    press[1] |= 0x01;
+    press[slot] = usage;
+    return 1;
+}
