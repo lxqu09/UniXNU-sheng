@@ -72,22 +72,9 @@ extern "C" {volatile int32_t native_keyboard_accel[4];}
 extern "C" {volatile int32_t native_keyboard_touch_range[4] = {-1, -1, -1, -1};}
 
 namespace {
-// Keep immutable cover diagnostics in the macOS read-only data segment.
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-#define KEYBOARD_CONST __attribute__((section("__DATA_CONST,__const")))
-#else
-#define KEYBOARD_CONST
-#endif
-static const char kLidLog[] KEYBOARD_CONST = "sheng keyboard: lid %s\n";
-static const char kClamshellLog[] KEYBOARD_CONST = "sheng keyboard: clamshell %s sent to the power manager\n";
-static const char kCoverLog[] KEYBOARD_CONST = "sheng keyboard: cover %s; frame %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x; before it %s, ms since a frame %d, "
-          "input %d, accelerometer %d; frames %d, controller interrupts %d, i2c failures %d, last i2c error 0x%x, auth %d, attaches %d, "
-          "reloads %u\n";
-static const char kKeepAwakeFailureLog[] KEYBOARD_CONST = "sheng keyboard: keep-awake command failed, waking the controller (i2c failures %d, last i2c error 0x%x)\n";
-static const char kControllerReloadLog[] KEYBOARD_CONST = "sheng keyboard: controller reload %u (read failures %u, command failures %u, i2c failures %d, last i2c error 0x%x, "
-              "frames %d)\n";
-static const char kControllerReloadResultLog[] KEYBOARD_CONST = "sheng keyboard: controller reload %u %s (stage %d, detail %d)\n";
-#undef KEYBOARD_CONST
+// The log lines below pass their formats as literals: XNU keeps a kernel message in the unified log only when its format lies in
+// __TEXT (libkern/os/log.c resolve_dso), and a format placed in __DATA_CONST reached the message buffer alone, so `log show` had no
+// line of this driver (scripts/check-log-formats.py).
 
 constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSe = 0x00884000ULL, kRsc = 0x17a20000ULL, kCmdDb = 0x81c60000ULL;
 constexpr uint32_t kCmdDbSize = 0x20000, kRscTcs = 0xd00, kTcs = 2;
@@ -507,7 +494,7 @@ namespace {
 
 void publishLid(bool closed, bool changed) {
     __atomic_store_n(&native_keyboard_lid_closed, closed ? 1u : 0u, __ATOMIC_RELEASE);
-    if (changed) IOLog(kLidLog, closed ? "closed" : "open");
+    if (changed) IOLog("sheng keyboard: lid %s\n", closed ? "closed" : "open");
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     // macOS's power manager follows the lid (LidClamshell.h): closed, WindowServer turns the built-in display off. The root domain
     // queues the message, so this thread does not wait on it.
@@ -519,7 +506,7 @@ void publishLid(bool closed, bool changed) {
     // wake from platform sleep into a full one and wakes the display, as a lid opening does on a Mac.
     constexpr uint32_t kSetValue = 1u << 16;
     root->receivePowerNotification(message == LidClamshellClosed ? kIOPMClamshellClosed : kIOPMClamshellOpened | kSetValue);
-    IOLog(kClamshellLog, message == LidClamshellClosed ? "closed" : "open");
+    IOLog("sheng keyboard: clamshell %s sent to the power manager\n", message == LidClamshellClosed ? "closed" : "open");
     // macOS leaves the built-in panel to the clamshell sleep, and the panel has no power switch: the backlight driver darkens it (LidClamshell.h).
     if (sheng_backlight_lid) sheng_backlight_lid(message == LidClamshellClosed);
 #endif
@@ -563,7 +550,9 @@ void logAttach(const char *what, uint32_t now) {
     kb_trace_summarize(&kb->trace, now, &s);
     const uint8_t *b = kb->frame;
     const int32_t *k = const_cast<const int32_t *>(native_keyboard_stats);
-    IOLog(kCoverLog, what, b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16], s.kinds,
+    IOLog("sheng keyboard: cover %s; frame %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x; before it %s, ms since a frame %d, "
+          "input %d, accelerometer %d; frames %d, controller interrupts %d, i2c failures %d, last i2c error 0x%x, auth %d, attaches %d, "
+          "reloads %u\n", what, b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16], s.kinds,
           (int32_t)s.since_any, (int32_t)s.since_input, (int32_t)s.since_accel, k[6], k[5], k[11], k[13], k[15] & 0xffff,
           (k[8] >> 8) & 0xffff, kb->reloads);
 }
@@ -654,7 +643,7 @@ struct KeyboardIO {
     bool apply() const {return applyInputState();}
     void release() const {releaseInputs();}
     void wake() const {
-        IOLog(kKeepAwakeFailureLog,
+        IOLog("sheng keyboard: keep-awake command failed, waking the controller (i2c failures %d, last i2c error 0x%x)\n",
               native_keyboard_stats[11], native_keyboard_stats[13]);
         setOutput(PinSleep, false); IOSleep(10);
         setOutput(PinSleep, true); IOSleep(25);
@@ -663,10 +652,11 @@ struct KeyboardIO {
     bool recover() const {
         Keyboard *kb = gKb;
         ++kb->reloads;
-        IOLog(kControllerReloadLog, kb->reloads, kb->service.readFailures, kb->service.controlFailures, native_keyboard_stats[11],
+        IOLog("sheng keyboard: controller reload %u (read failures %u, command failures %u, i2c failures %d, last i2c error 0x%x, "
+              "frames %d)\n", kb->reloads, kb->service.readFailures, kb->service.controlFailures, native_keyboard_stats[11],
               native_keyboard_stats[13], native_keyboard_stats[6]);
         const bool ok = recoverController();
-        IOLog(kControllerReloadResultLog, kb->reloads, ok ? "done" : "failed",
+        IOLog("sheng keyboard: controller reload %u %s (stage %d, detail %d)\n", kb->reloads, ok ? "done" : "failed",
               native_keyboard_stats[0], native_keyboard_stats[1]);
         return ok;
     }
