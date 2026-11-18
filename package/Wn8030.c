@@ -284,3 +284,56 @@ unsigned wn8030_pointer_report_at(struct wn8030_pointer *state, const uint8_t to
     return WN8030_POINTER_REPORT;
 }
 
+
+int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
+                          enum wn8030_gesture_action *action)
+{
+    *action = Wn8030GestureNone;
+    const uint32_t count = touchpad[WN8030_TOUCHPAD_REPORT - 1];
+    if (count > WN8030_TOUCHPAD_FINGERS) ++g->wide;
+    /* A report this long after the one before ends the swipe and is a new report (unsigned: the count may wrap). */
+    if (g->active && now_ms - g->at_ms > WN8030_POINTER_GAP_MS) g->active = 0;
+    g->at_ms = now_ms;
+    uint32_t fingers = 0;
+    uint8_t ids[WN8030_TOUCHPAD_FINGERS] = {0, 0, 0};
+    int32_t x = 0, y = 0;
+    for (uint32_t f = 0; f < WN8030_TOUCHPAD_FINGERS; ++f) {
+        const uint8_t *p = touchpad + 2 + 6 * f;
+        if (!(p[0] & 1u)) continue;
+        uint32_t at = fingers;
+        for (; at && ids[at - 1] > p[1]; --at) ids[at] = ids[at - 1];
+        ids[at] = p[1];
+        x += (int32_t)((uint32_t)p[2] | (uint32_t)p[3] << 8);
+        y += (int32_t)((uint32_t)p[4] | (uint32_t)p[5] << 8);
+        ++fingers;
+    }
+    if (fingers) {x /= (int32_t)fingers; y /= (int32_t)fingers;}
+    int same = fingers == g->fingers;
+    for (uint32_t f = 0; same && f < fingers; ++f) same = ids[f] == g->ids[f];
+    if (!g->active) {
+        if (count < WN8030_GESTURE_CONTACTS) return 0;
+        g->active = 1; g->fired = 0;
+        g->anchored = 0;
+        same = 0;   /* the start is set below from this report's fingers, if any */
+    } else if (!fingers) {
+        /* Every finger is up: the swipe is over, and this report is still part of it. */
+        g->active = 0;
+        return 1;
+    }
+    /* Reports with fewer than four contacts (the rest of a frame, or fingers lifting) carry no travel. */
+    if (count < WN8030_GESTURE_CONTACTS || !fingers) return 1;
+    if (!g->anchored || !same) {
+        /* A new group of fingers starts from where it is: no jump. */
+        g->anchored = 1; g->fingers = (uint8_t)fingers;
+        for (uint32_t f = 0; f < WN8030_TOUCHPAD_FINGERS; ++f) g->ids[f] = ids[f];
+        g->x0 = x; g->y0 = y;
+        return 1;
+    }
+    if (g->fired) return 1;
+    const int32_t dx = x - g->x0, dy = y - g->y0;
+    const int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if (ax >= WN8030_GESTURE_X_COUNTS && ax >= 2 * ay) *action = dx < 0 ? Wn8030GestureNext : Wn8030GesturePrevious;
+    else if (dy >= WN8030_GESTURE_UP_COUNTS && dy >= 2 * ax) *action = Wn8030GestureMissionControl;
+    if (*action != Wn8030GestureNone) {g->fired = 1; ++g->swipes;}
+    return 1;
+}

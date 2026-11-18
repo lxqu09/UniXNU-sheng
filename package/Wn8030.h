@@ -163,6 +163,29 @@ unsigned wn8030_pointer_report(struct wn8030_pointer *state, const uint8_t touch
 unsigned wn8030_pointer_report_at(struct wn8030_pointer *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
                                   uint8_t out[WN8030_POINTER_REPORT]);
 
+/* A four-finger swipe on the touchpad: left and right switch spaces, up opens Mission Control, down does nothing. The cover's touchpad
+ * reports hold three fingers, so a frame of four comes as a report whose contact count (the last byte) is 4 with three fingers in it,
+ * then reports with count 0 for the rest of that frame, until the next frame. The swipe is the travel of the centre of the fingers that
+ * are down, in controller counts (Y as wn8030_touchpad_report gives it, growing away from the user). */
+#define WN8030_GESTURE_CONTACTS 4u
+#define WN8030_GESTURE_X_COUNTS 490
+#define WN8030_GESTURE_UP_COUNTS 440
+enum wn8030_gesture_action {Wn8030GestureNone, Wn8030GestureNext, Wn8030GesturePrevious, Wn8030GestureMissionControl};
+struct wn8030_gesture {
+    uint8_t active, fired, anchored, fingers;
+    uint8_t ids[WN8030_TOUCHPAD_FINGERS];
+    int32_t x0, y0;        /* the start: the centre of the fingers when the group began */
+    uint32_t at_ms;        /* when the report before arrived */
+    uint32_t wide;         /* reports with a contact count above WN8030_TOUCHPAD_FINGERS */
+    uint32_t swipes;       /* actions sent */
+};
+/* Takes every touchpad report (processed by wn8030_touchpad_report) with its arrival time. Returns 1 when the report belongs to a
+ * four-finger swipe and the pointer must not use it, 0 when it is the pointer's. *action is the action to send now: at most one per
+ * swipe. A swipe starts with a report of 4 or more contacts and lasts until no finger is down or WN8030_POINTER_GAP_MS passes
+ * between two reports; fingers that lift one by one after the action stay inside it. */
+int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
+                          enum wn8030_gesture_action *action);
+
 /* The reports that release every key, consumer usage and finger (input gated off). */
 void wn8030_release_reports(uint8_t keyboard[WN8030_KEYBOARD_REPORT], uint8_t consumer[WN8030_CONSUMER_REPORT],
                             uint8_t touchpad[WN8030_TOUCHPAD_REPORT]);
