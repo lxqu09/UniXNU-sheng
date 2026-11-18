@@ -559,7 +559,8 @@ kb_trace_kind traceKind(int kind) {
     }
 }
 
-// One line per attach frame that changes the state, reports a state in between or announces a cover that is on already: what the
+// One line per attach frame that changes the state, reports a state in between or announces a cover that is on already, and per
+// authentication frame: what the
 // controller sent, the frames before it and how long ago they came, and the controller's I2C health. Input and accelerometer frames up to the detach with no I2C failures:
 // the controller kept working and lost the cover. A quiet controller or I2C failures: the controller side.
 void logAttach(const char *what, uint32_t now) {
@@ -588,6 +589,10 @@ bool handleFrame() {
         link = kb_link_report(&kb->link, f.attached, now);
         if (link != KbLinkNone) logAttach(kWhat[link], now);
         else if (f.attached < 0) logAttach("changing", now);
+    } else if (kind == Wn8030AuthRequest || kind == Wn8030AuthInit || kind == Wn8030AuthChallenge) {
+        // These get no answer (see the top of this file). The line shows what the cover asked and how long ago its input came, so that
+        // the log tells when a cover that stops sending input does so relative to its requests; `auth` counts the ones before this.
+        logAttach("asks for authentication", now);
     }
     kb_trace_push(&kb->trace, now, traceKind(kind));
     switch (kind) {
