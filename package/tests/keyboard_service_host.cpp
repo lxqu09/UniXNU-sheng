@@ -8,7 +8,8 @@ static unsigned checks;
 #define CHECK(x) do {if (!(x)) {std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1);} ++checks;} while (0)
 struct Mock {
     uint64_t clock = 1;
-    uint32_t edges = 0, reads = 0, powers = 0, applies = 0, wakes = 0, releases = 0, reloads = 0, consumedCount = 0;
+    uint32_t edges = 0, reads = 0, powers = 0, applies = 0, wakes = 0, releases = 0, reloads = 0, consumedCount = 0, naps = 0;
+    uint64_t napAt = 0, powerAt = 0, applyAt = 0;   // the clock when each was last called
     bool on = true, readOK = true, powerOK = true, applyOK = true, recoverOK = true, flood = false;
     KeyboardService *service = nullptr;
     uint64_t now() const {return clock;}
@@ -16,8 +17,9 @@ struct Mock {
     bool attached() const {return on;}
     bool read() {++reads; ++clock; if (flood) ++edges; return readOK;}
     void consumed(uint32_t seen) {consumedCount = seen;}
-    bool power() {++powers; ++clock; return powerOK;}
-    bool apply() {++applies; ++clock; return applyOK;}
+    bool power() {++powers; powerAt = clock++; return powerOK;}
+    bool apply() {++applies; applyAt = clock++; return applyOK;}
+    void nap() {++naps; napAt = clock; clock += 525;}
     void wake() {++wakes; clock += 35;}
     void release() {++releases;}
     bool recover() {++reloads; clock += 600; if (recoverOK) service->seen = edges; return recoverOK;}
@@ -83,5 +85,45 @@ int main() {
 
     // Counter wrap remains a single pending event.
     s.seen = UINT32_MAX; io.edges = 0; s.step(io); CHECK(!s.seen && !io.consumedCount);
+
+    // The nap experiment is off unless an interval is given: an attached cover's controller is never put to sleep.
+    {
+        KeyboardService n; Mock m; m.service = &n;
+        n.keepalive = 12000;
+        for (unsigned i = 0; i < 100; ++i) {m.clock = n.keepalive; n.step(m);}
+        CHECK(!m.naps && !n.napDue);
+    }
+    // With an interval the controller naps once per interval, counted from the keep-awake command that first finds the cover on. Input
+    // is released before it, and the keep-awake command and the state update follow in the same step.
+    {
+        KeyboardService n; Mock m; m.service = &n;
+        n.napMs = 300000; n.keepalive = 12000;
+        m.clock = n.keepalive; n.step(m);
+        CHECK(!m.naps && n.napDue == 12000 + 300000);
+        const uint64_t first = n.napDue;
+        while (n.keepalive < first) {m.clock = n.keepalive; n.step(m); CHECK(!m.naps);}
+        const uint32_t powers = m.powers, applies = m.applies, releases = m.releases;
+        m.clock = n.keepalive; n.step(m);
+        CHECK(m.naps == 1 && m.releases == releases + 1 && m.powers == powers + 1 && m.applies == applies + 1 && !n.statePending);
+        CHECK(m.napAt < m.powerAt && m.powerAt < m.applyAt);
+        CHECK(n.napDue == m.napAt + 525 + 300000);   // an interval after the nap ended
+        const uint64_t second = n.napDue;
+        while (n.keepalive < second) {m.clock = n.keepalive; n.step(m); CHECK(m.naps == 1);}
+        m.clock = n.keepalive; n.step(m); CHECK(m.naps == 2);
+        // A cover that is off is left alone, and one that comes back starts a new interval.
+        m.on = false;
+        for (unsigned i = 0; i < 60; ++i) {m.clock = n.keepalive; n.step(m);}
+        CHECK(m.naps == 2 && !n.napDue);
+        m.on = true; m.clock = n.keepalive; n.step(m);
+        CHECK(m.naps == 2 && n.napDue >= m.clock + 300000 - 2 && n.napDue <= m.clock + 300000);
+        // A keep-awake command that fails after the nap takes the usual path: wake, retry, and the state stays due.
+        const uint64_t third = n.napDue;
+        while (n.keepalive < third) {m.clock = n.keepalive; n.step(m);}
+        m.powerOK = false; const uint32_t wakes = m.wakes;
+        m.clock = n.keepalive; n.step(m);
+        CHECK(m.naps == 3 && m.wakes == wakes + 1 && n.statePending && n.retryDue);
+        m.powerOK = true; m.clock = n.retryDue; n.step(m);
+        CHECK(m.naps == 3 && !n.statePending && !n.retryDue);
+    }
     std::printf("PASS keyboard service: %u checks\n", checks);
 }

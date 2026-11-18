@@ -9,6 +9,11 @@ struct KeyboardService {
     uint32_t seen = 0, readFailures = 0, controlFailures = 0, recoveryTries = 0;
     uint64_t keepalive = 0, retryDue = 0, recoveryDue = 0;
     bool statePending = false, recovering = false;
+    // An experiment, off at 0 (boot argument keyboard-nap, in seconds): every napMs while the cover is on, the controller is put to
+    // sleep for a moment and woken, the way Linux does over a system suspend. A cover stops sending input a few minutes after it is
+    // attached and sends it again once it was detached; whether a nap of the controller restarts it the same way is the question.
+    uint32_t napMs = 0;
+    uint64_t napDue = 0;   // 0 while the cover is off or not seen on yet
 
     template <typename IO> void step(IO &io) {
         if (recovering) {
@@ -33,6 +38,10 @@ struct KeyboardService {
             readFailures = 0;
         }
         if (!retryDue && io.now() >= keepalive) {
+            // The nap is taken with a keep-awake command, which then wakes the cover, and the state update follows.
+            if (!io.attached()) napDue = 0;
+            else if (napMs && !napDue) napDue = io.now() + napMs;
+            else if (napMs && io.now() >= napDue) {io.release(); io.nap(); napDue = io.now() + napMs; statePending = true;}
             if (!io.attached() || io.power()) {
                 controlFailures = 0;
                 keepalive = io.now() + keepaliveMs;

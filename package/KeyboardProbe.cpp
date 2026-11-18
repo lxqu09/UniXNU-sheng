@@ -123,6 +123,7 @@ struct Keyboard {
     IOSimpleLock *busLock;
     uint32_t khz;
     uint8_t backlight;
+    uint32_t napPulseMs;          // how long the nap experiment keeps the controller asleep (keyboard-nap-ms)
     // Interrupt state: written by the handlers, read by the thread.
     volatile int busResult;
     volatile uint32_t mcuIrqs, hallIrqs;
@@ -675,6 +676,14 @@ struct KeyboardIO {
         return ok;
     }
     bool apply() const {return applyInputState();}
+    // The nap experiment (KeyboardService.h): the sleep line driven as Linux drives it over a suspend and a resume, which leaves
+    // the controller's image loaded. The frames and requests in the line date what the cover sends afterwards.
+    void nap() const {
+        IOLog("sheng keyboard: nap, the controller asleep for %u ms (frames %d, auth %d)\n", gKb->napPulseMs, native_keyboard_stats[6],
+              native_keyboard_stats[15] & 0xffff);
+        setOutput(PinSleep, false); IOSleep(gKb->napPulseMs);
+        setOutput(PinSleep, true); IOSleep(25);
+    }
     void release() const {releaseInputs();}
     void wake() const {
         IOLog("sheng keyboard: keep-awake command failed, waking the controller (i2c failures %d, last i2c error 0x%x)\n",
@@ -778,6 +787,12 @@ extern "C" void sheng_keyboard_probe(void) {
     PE_parse_boot_argn("keyboard-backlight", &backlight, sizeof backlight);
     kb->khz = khz == 100 || khz == 400 ? khz : 1000;
     kb->backlight = static_cast<uint8_t>(backlight > WN8030_BACKLIGHT_MAX ? WN8030_BACKLIGHT_MAX : backlight);
+    // The nap experiment: keyboard-nap is its interval in seconds (absent or 0: off), keyboard-nap-ms the time asleep (default 500).
+    unsigned nap = 0, napPulse = 500;
+    PE_parse_boot_argn("keyboard-nap", &nap, sizeof nap);
+    PE_parse_boot_argn("keyboard-nap-ms", &napPulse, sizeof napPulse);
+    kb->service.napMs = nap > 86400 ? 0 : nap * 1000;
+    kb->napPulseMs = napPulse < 10 ? 10 : napPulse > 5000 ? 5000 : napPulse;
     gKb = kb;
     thread_t thread = nullptr;
     if (kernel_thread_start(keyboardThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
