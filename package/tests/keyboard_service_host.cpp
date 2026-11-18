@@ -8,8 +8,8 @@ static unsigned checks;
 #define CHECK(x) do {if (!(x)) {std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1);} ++checks;} while (0)
 struct Mock {
     uint64_t clock = 1;
-    uint32_t edges = 0, reads = 0, powers = 0, applies = 0, wakes = 0, releases = 0, reloads = 0, consumedCount = 0;
-    bool on = true, readOK = true, powerOK = true, applyOK = true, recoverOK = true, flood = false;
+    uint32_t edges = 0, reads = 0, powers = 0, applies = 0, wakes = 0, releases = 0, reloads = 0, consumedCount = 0, refreshes = 0;
+    bool on = true, readOK = true, powerOK = true, applyOK = true, recoverOK = true, flood = false, quietNow = false, refreshOK = true;
     KeyboardService *service = nullptr;
     uint64_t now() const {return clock;}
     uint32_t irqs() const {return edges;}
@@ -18,6 +18,8 @@ struct Mock {
     void consumed(uint32_t seen) {consumedCount = seen;}
     bool power() {++powers; ++clock; return powerOK;}
     bool apply() {++applies; ++clock; return applyOK;}
+    bool quiet() const {return quietNow;}
+    bool refresh() {++refreshes; ++clock; return refreshOK;}
     void wake() {++wakes; clock += 35;}
     void release() {++releases;}
     bool recover() {++reloads; clock += 600; if (recoverOK) service->seen = edges; return recoverOK;}
@@ -76,10 +78,29 @@ int main() {
     CHECK(s.recovering && s.statePending);
     io.applyOK = true; io.clock = s.recoveryDue; s.step(io); CHECK(!s.statePending && !s.recovering);
 
+    // A cover whose touchpad was quiet for a keep-awake interval is told its touchpad state again with the next command: its own
+    // controller is powered through the pogo pins and can restart without the driver hearing of it. A touchpad in use is left alone.
+    {
+        const uint32_t powers = io.powers, refreshes = io.refreshes, applies = io.applies;
+        io.clock = s.keepalive; s.step(io);
+        CHECK(io.powers == powers + 1 && io.refreshes == refreshes);
+        io.quietNow = true; io.clock = s.keepalive; s.step(io);
+        CHECK(io.powers == powers + 2 && io.refreshes == refreshes + 1 && io.applies == applies && !s.statePending && !s.retryDue);
+        // A refresh that fails becomes the whole state update, which has the retries and the reload.
+        io.refreshOK = false; io.clock = s.keepalive; s.step(io);
+        CHECK(io.refreshes == refreshes + 2 && io.applies == applies + 1 && !s.statePending && !s.recovering);
+        io.refreshOK = true;
+        // Not in the round whose poll failed; with the keep-awake command after the retry.
+        io.readOK = false; io.clock = s.keepalive; s.step(io);
+        CHECK(io.powers == powers + 4 && io.refreshes == refreshes + 2 && s.retryDue);
+        io.readOK = true; io.clock = s.retryDue; s.step(io);
+        CHECK(io.powers == powers + 5 && io.refreshes == refreshes + 3 && !s.retryDue && !s.readFailures);
+    }
+
     // Detached covers still get a periodic frame poll, allowing a lost attach edge to be observed without power writes.
-    io.on = false; const uint32_t power = io.powers, reads = io.reads;
+    io.on = false; const uint32_t power = io.powers, reads = io.reads, refreshed = io.refreshes;
     io.clock = s.keepalive; s.step(io);
-    CHECK(io.powers == power && io.reads == reads + 1);
+    CHECK(io.powers == power && io.reads == reads + 1 && io.refreshes == refreshed);
 
     // Counter wrap remains a single pending event.
     s.seen = UINT32_MAX; io.edges = 0; s.step(io); CHECK(!s.seen && !io.consumedCount);

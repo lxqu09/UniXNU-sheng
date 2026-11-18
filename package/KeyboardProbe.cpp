@@ -16,7 +16,8 @@
 // own controller is powered through the pogo pins and may have restarted. Input passes while the
 // cover is neither closed over the screen (lid) nor folded behind the tablet (tablet mode); otherwise keys and fingers are released, the
 // touchpad and LEDs are turned off and the device reports Keyboard Power 0, so the system shows the on-screen keyboard. The cover's
-// controller is told to stay awake every 12 s while attached. Every transfer is driven by the engine interrupt; the thread sleeps
+// controller is told to stay awake every 12 s while attached and, while its touchpad is quiet, whether touchpad reports are wanted
+// (KeyboardService.h). Every transfer is driven by the engine interrupt; the thread sleeps
 // between events. Authentication requests of the cover are counted and left unanswered.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -137,6 +138,7 @@ struct Keyboard {
     uint8_t frame[WN8030_FRAME_BYTES];
     uint8_t command[1 + WN8030_DATA_COMMAND_BYTES];
     kb_trace trace;               // the last frames, for the attach and detach log lines (KeyboardTrace.h)
+    uint64_t lastTouchpad;        // ms: the cover's last touchpad frame, which shows that its touchpad is on
     uint32_t reloads;             // controller reloads started by the service
 };
 Keyboard *gKb;
@@ -591,6 +593,7 @@ bool handleFrame() {
     kb_trace_push(&kb->trace, now, traceKind(kind));
     switch (kind) {
     case Wn8030Keyboard: case Wn8030Consumer: case Wn8030Touchpad:
+        if (kind == Wn8030Touchpad) kb->lastTouchpad = nowMs();
         if (kb->hid && kb->inputEnabled) {
             uint8_t touchpad[WN8030_TOUCHPAD_REPORT];
             if (f.kind == Wn8030Touchpad) {
@@ -664,6 +667,9 @@ struct KeyboardIO {
     void consumed(uint32_t seen) const {native_keyboard_stats[5] = (int32_t)seen;}
     bool power() const {setOutput(PinSleep, true); return control(WN8030_CMD_KEYBOARD_POWER, 1);}
     bool apply() const {return applyInputState();}
+    // No touchpad frame for a keep-awake interval: nothing shows that the cover still has its touchpad state.
+    bool quiet() const {return nowMs() - gKb->lastTouchpad >= KeyboardService::keepaliveMs;}
+    bool refresh() const {return control(WN8030_CMD_TOUCHPAD, gKb->inputEnabled ? 1 : 0);}
     void release() const {releaseInputs();}
     void wake() const {
         IOLog("sheng keyboard: keep-awake command failed, waking the controller (i2c failures %d, last i2c error 0x%x)\n",

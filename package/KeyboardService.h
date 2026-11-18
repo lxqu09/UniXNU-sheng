@@ -41,6 +41,10 @@ struct KeyboardService {
                     if (!io.read()) {++readFailures; retryDue = keepalive = io.now() + retryMs;}
                     else readFailures = 0;
                 }
+                // The cover's own controller is powered through the pogo pins and can restart without a report of it; it then
+                // has to be told again that touchpad reports are wanted. A cover whose touchpad was quiet for a keep-awake
+                // interval gets that one command with this one; reports that arrive show that it needs none.
+                if (!retryDue && io.attached() && io.quiet() && !io.refresh()) statePending = true;
             } else {
                 if (++controlFailures == 1) {io.release(); io.wake(); statePending = io.attached();}
                 retryDue = keepalive = io.now() + retryMs;
