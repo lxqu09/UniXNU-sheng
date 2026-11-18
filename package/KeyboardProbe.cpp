@@ -11,7 +11,9 @@
 //   5  controller power-on: reset released, 20 ms, sleep released; boot ROM id 0xc8 in state 0
 //   6  the RAM image (the pinned MCU_Upgrade.bin): header, 99 data blocks, verify, boot
 //   7  serving: one 68-byte frame read per controller interrupt
-// While serving, an attach message creates the HID device (KeyboardCover.cpp) and a detach message terminates it. Input passes while the
+// While serving, an attach message creates the HID device (KeyboardCover.cpp) and a detach message terminates it. A cover whose link
+// to the controller drops and returns without a detach message keeps its HID device and is sent its state again (KeyboardLink.h): its
+// own controller is powered through the pogo pins and may have restarted. Input passes while the
 // cover is neither closed over the screen (lid) nor folded behind the tablet (tablet mode); otherwise keys and fingers are released, the
 // touchpad and LEDs are turned off and the device reports Keyboard Power 0, so the system shows the on-screen keyboard. The cover's
 // controller is told to stay awake every 12 s while attached. Every transfer is driven by the engine interrupt; the thread sleeps
@@ -35,6 +37,7 @@ extern "C" {
 #include "QcomRpmh.h"
 #include "TouchBoard.h"
 #include "KeyboardTrace.h"
+#include "KeyboardLink.h"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include "LidClamshell.h"
@@ -58,8 +61,8 @@ extern "C" const uint32_t native_keyboard_firmware_size;
 
 // [0] stage (see the list above; negative: the step that failed), [1] the failure's detail, [2] engine: protocol << 24 | clock config,
 // [3] boot ROM id | state << 8 | state after the header << 16 | state after verify << 24, [4] ms to load the image, [5] controller
-// interrupts, [6] frames read, [7] keyboard | consumer << 8 | touchpad << 16 reports passed (low 8 bits each), [8] attached (1/0) |
-// attaches << 8 | HID devices that failed to start << 24, [9] lid closed | tablet mode << 1 | hall interrupts << 8, [10] input enabled,
+// interrupts, [6] frames read, [7] keyboard | consumer << 8 | touchpad << 16 reports passed (low 8 bits each), [8] attached (bit 0) |
+// its link interrupted (bit 1) | attaches << 8 | HID devices that failed to start << 24, [9] lid closed | tablet mode << 1 | hall interrupts << 8, [10] input enabled,
 // [11] I2C failures, [12] engine interrupts, [13] last I2C error | its M_IRQ status << 8, [14] commands sent, [15] authentication
 // requests | other frames << 16, [16] touching palms sent as lifted
 extern "C" {volatile int32_t native_keyboard_stats[17];}
@@ -125,7 +128,8 @@ struct Keyboard {
     volatile uint32_t capsWanted, capsRequests;
     // Thread state.
     uint32_t hallSeen, capsSeen;
-    bool attached, inputEnabled, lid, tablet, caps, hallPending;
+    kb_link link;                 // whether the cover is on and whether its link is up (KeyboardLink.h)
+    bool inputEnabled, lid, tablet, caps, hallPending;
     uint64_t hallDue, hallPoll;   // milliseconds
     KeyboardService service;
     IOService *hid;
@@ -450,7 +454,7 @@ void releaseInputs() {
 // The controller's side of the input state: touchpad reports, indicator LEDs and the backlight.
 bool applyInputState() {
     Keyboard *kb = gKb;
-    if (!kb->attached) return true;
+    if (!kb->link.attached) return true;
     const bool on = kb->inputEnabled;
     bool ok = control(WN8030_CMD_TOUCHPAD, on ? 1 : 0);
     ok = control(WN8030_CMD_INDICATOR, on && kb->caps ? WN8030_LED_CAPS_ON : WN8030_LED_CAPS_OFF) && ok;
@@ -461,7 +465,6 @@ bool applyInputState() {
 
 void attachCover() {
     Keyboard *kb = gKb;
-    kb->attached = true;
     kb->caps = false;                 // the controller keeps the Caps Lock LED between attaches; the system starts with it off
     kb->service.statePending = true;
     kb->hid = createHid();
@@ -474,7 +477,6 @@ void attachCover() {
 
 void detachCover() {
     Keyboard *kb = gKb;
-    kb->attached = false;
     kb->service.statePending = false;
     if (sheng_battery_keyboard_attached) sheng_battery_keyboard_attached(0);
     if (IOService *hid = kb->hid) {
@@ -483,6 +485,21 @@ void detachCover() {
         hid->release();
     }
     native_keyboard_stats[8] = native_keyboard_stats[8] & ~0xff;
+}
+
+// The cover's link dropped while the cover stayed on (KeyboardLink.h): nothing stays pressed while its controller is away.
+void interruptCover() {
+    releaseInputs();
+    native_keyboard_stats[8] = native_keyboard_stats[8] | 2;
+}
+
+// The cover is announced again while it is on: it gets its state again, and the keep-awake command at once.
+void resumeCover() {
+    Keyboard *kb = gKb;
+    kb->service.statePending = true;
+    kb->service.keepalive = nowMs();
+    if (sheng_battery_keyboard_attached) sheng_battery_keyboard_attached(1);
+    native_keyboard_stats[8] = native_keyboard_stats[8] & ~2;
 }
 
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -541,8 +558,8 @@ kb_trace_kind traceKind(int kind) {
     }
 }
 
-// One line per attach frame that changes the state or reports a change in progress: what the controller sent, the frames before it
-// and how long ago they came, and the controller's I2C health. Input and accelerometer frames up to the detach with no I2C failures:
+// One line per attach frame that changes the state, reports a state in between or announces a cover that is on already: what the
+// controller sent, the frames before it and how long ago they came, and the controller's I2C health. Input and accelerometer frames up to the detach with no I2C failures:
 // the controller kept working and lost the cover. A quiet controller or I2C failures: the controller side.
 void logAttach(const char *what, uint32_t now) {
     Keyboard *kb = gKb;
@@ -552,9 +569,9 @@ void logAttach(const char *what, uint32_t now) {
     const int32_t *k = const_cast<const int32_t *>(native_keyboard_stats);
     IOLog("sheng keyboard: cover %s; frame %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x; before it %s, ms since a frame %d, "
           "input %d, accelerometer %d; frames %d, controller interrupts %d, i2c failures %d, last i2c error 0x%x, auth %d, attaches %d, "
-          "reloads %u\n", what, b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16], s.kinds,
-          (int32_t)s.since_any, (int32_t)s.since_input, (int32_t)s.since_accel, k[6], k[5], k[11], k[13], k[15] & 0xffff,
-          (k[8] >> 8) & 0xffff, kb->reloads);
+          "reloads %u, link interruptions %u\n", what, b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16],
+          s.kinds, (int32_t)s.since_any, (int32_t)s.since_input, (int32_t)s.since_accel, k[6], k[5], k[11], k[13], k[15] & 0xffff,
+          (k[8] >> 8) & 0xffff, kb->reloads, kb->link.interruptions);
 }
 
 bool handleFrame() {
@@ -564,9 +581,11 @@ bool handleFrame() {
     Wn8030Frame f;
     const int kind = wn8030_parse(kb->frame, &f);
     const uint32_t now = static_cast<uint32_t>(nowMs());
+    kb_link_event link = KbLinkNone;
     if (kind == Wn8030Attach) {
-        if (f.attached == 1 && !kb->attached) logAttach("attached", now);
-        else if (f.attached == 0 && kb->attached) logAttach("detached", now);
+        static const char *const kWhat[] = {nullptr, "attached", "detached", "link interrupted", "link resumed", "attached again"};
+        link = kb_link_report(&kb->link, f.attached, now);
+        if (link != KbLinkNone) logAttach(kWhat[link], now);
         else if (f.attached < 0) logAttach("changing", now);
     }
     kb_trace_push(&kb->trace, now, traceKind(kind));
@@ -592,9 +611,13 @@ bool handleFrame() {
         }
         break;
     case Wn8030Attach:
-        if (f.attached == 1 && !kb->attached) attachCover();
-        else if (f.attached == 0 && kb->attached) detachCover();
-        else if (f.attached >= 0 && sheng_battery_keyboard_attached) sheng_battery_keyboard_attached(f.attached);
+        switch (link) {
+        case KbLinkAttached: attachCover(); break;
+        case KbLinkDetached: detachCover(); break;
+        case KbLinkInterrupted: interruptCover(); break;
+        case KbLinkResumed: case KbLinkAnnouncedAgain: resumeCover(); break;
+        default: if (f.attached >= 0 && sheng_battery_keyboard_attached) sheng_battery_keyboard_attached(f.attached);
+        }
         break;
     case Wn8030Accel:
         native_keyboard_accel[0] = f.x; native_keyboard_accel[1] = f.y; native_keyboard_accel[2] = f.z;
@@ -636,7 +659,7 @@ bool recoverController() {
 struct KeyboardIO {
     uint64_t now() const {return nowMs();}
     uint32_t irqs() const {return __atomic_load_n(&gKb->mcuIrqs, __ATOMIC_ACQUIRE);}
-    bool attached() const {return gKb->attached;}
+    bool attached() const {return gKb->link.attached;}
     bool read() const {return handleFrame();}
     void consumed(uint32_t seen) const {native_keyboard_stats[5] = (int32_t)seen;}
     bool power() const {setOutput(PinSleep, true); return control(WN8030_CMD_KEYBOARD_POWER, 1);}
@@ -685,7 +708,7 @@ void serve() {
         if (requests != kb->capsSeen) {
             kb->capsSeen = requests;
             kb->caps = __atomic_load_n(&kb->capsWanted, __ATOMIC_ACQUIRE) != 0;
-            kb->service.statePending = kb->attached;
+            kb->service.statePending = kb->link.attached;
         }
         kb->service.step(io);
         const uint64_t next = kb->service.deadline(nowMs(), io.irqs());
