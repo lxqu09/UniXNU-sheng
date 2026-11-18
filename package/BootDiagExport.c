@@ -83,6 +83,52 @@ static int unixnu_fairplay_diag SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_fairplay_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_fairplay_diag, "A",
             "SoftwareAES selector counters and vmm-hide telemetry");
 
+// One frame of the touch thread (TouchProbe.cpp) as text: its counters, the fingers it tracks and the frame's difference from the
+// reference at every node (TouchDiagExport.h). The read asks for a snapshot and waits up to two seconds for the next frame; idle, the
+// controller sends one about every 1.5 s. Without one in that time the previous snapshot is returned with fresh=0, or ENOENT when
+// there is none yet. Read with `sysctl -n kern.unixnu_touch_diag`.
+#include "TouchDiagExport.h"
+extern struct sheng_touch_snapshot native_touch_snapshot __attribute__((weak_import));
+extern volatile uint32_t native_touch_snapshot_request __attribute__((weak_import));
+extern volatile uint32_t native_touch_snapshot_seq __attribute__((weak_import));
+extern volatile uint32_t native_touch_doze[4] __attribute__((weak_import));
+static int unixnu_touch_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&native_touch_snapshot || !&native_touch_snapshot_request || !&native_touch_snapshot_seq || !&native_touch_doze) return ENOENT;
+  const uint32_t before = __atomic_load_n(&native_touch_snapshot_seq, __ATOMIC_ACQUIRE) & ~1u;
+  __atomic_store_n(&native_touch_snapshot_request, 1u, __ATOMIC_RELEASE);
+  uint32_t seq = before;
+  for (unsigned wait = 0; wait < 200; ++wait) {
+    seq = __atomic_load_n(&native_touch_snapshot_seq, __ATOMIC_ACQUIRE);
+    if (!(seq & 1) && seq != before) break;
+    IOSleep(10);
+  }
+  if (!seq) return ENOENT;
+  struct sheng_touch_snapshot *shot = IOMallocData(sizeof *shot);
+  char *text = IOMallocData(SHENG_TOUCH_DIAG_TEXT);
+  int error = ENOMEM;
+  if (shot && text) {
+    // A copy the touch thread did not write during: the sequence is even and the same before and after.
+    error = EAGAIN;
+    for (unsigned attempt = 0; attempt < 8 && error; ++attempt) {
+      seq = __atomic_load_n(&native_touch_snapshot_seq, __ATOMIC_ACQUIRE);
+      if (seq & 1) {IOSleep(1); continue;}
+      memcpy(shot, &native_touch_snapshot, sizeof *shot);
+      if (__atomic_load_n(&native_touch_snapshot_seq, __ATOMIC_ACQUIRE) == seq) error = 0;
+    }
+    if (!error) {
+      const uint32_t doze[4] = {native_touch_doze[0], native_touch_doze[1], native_touch_doze[2], native_touch_doze[3]};
+      const size_t length = sheng_touch_diag_text(shot, doze, seq != before, text, SHENG_TOUCH_DIAG_TEXT);
+      error = SYSCTL_OUT(req, text, length);
+    }
+  }
+  if (shot) IOFreeData(shot, sizeof *shot);
+  if (text) IOFreeData(text, SHENG_TOUCH_DIAG_TEXT);
+  return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_touch_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_touch_diag, "A",
+            "One frame of the touch thread: counters, fingers and the delta of every node");
+
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 /* Opt-in capture of the cache loader's own error log. Runs on the log writer,
  * reads one fixed file and stops after two minutes; ordinary boots do no I/O. */

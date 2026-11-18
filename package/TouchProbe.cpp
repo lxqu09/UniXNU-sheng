@@ -26,6 +26,7 @@ extern "C" {
 #include "TouchBoard.h"
 #include "TouchLid.h"
 #include "TouchTrace.h"
+#include "TouchDiagExport.h"
 #include "SmmuBypass.h"
 extern const uint8_t native_touch_firmware[] __attribute__((weak_import));
 extern const uint32_t native_touch_firmware_size __attribute__((weak_import));
@@ -663,6 +664,45 @@ static uint64_t touchUs(uint64_t ticks) {
     return ns / 1000;
 }
 
+// kern.unixnu_touch_diag (BootDiagExport.c, TouchDiagExport.h): a reader raises the request and the touch thread fills the snapshot
+// after the next frame it processes, so the reference and the matrix in it belong to one frame. The sequence is odd while it writes.
+extern "C" {
+struct sheng_touch_snapshot native_touch_snapshot;
+volatile uint32_t native_touch_snapshot_request, native_touch_snapshot_seq;
+}
+static_assert(SHENG_TOUCH_DIAG_ROWS == NVT_ROWS && SHENG_TOUCH_DIAG_COLUMNS == NVT_COLUMNS && SHENG_TOUCH_DIAG_SLOTS == NVT_SLOTS &&
+              SHENG_TOUCH_DIAG_ENDS == NVT_MISS_KINDS, "kern.unixnu_touch_diag describes this panel and this core");
+
+static void takeDiagSnapshot(const nvt_touch_core &core, const int16_t *matrix, unsigned type, int contacts) {
+    __atomic_store_n(&native_touch_snapshot_request, 0u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&native_touch_snapshot_seq, 1u, __ATOMIC_RELEASE);
+    sheng_touch_snapshot &shot = native_touch_snapshot;
+    shot.frames = native_touch_frames;
+    shot.type = type;
+    shot.contacts = contacts;
+    shot.have_reference = static_cast<uint32_t>(core.have_reference);
+    shot.quiet_frames = core.quiet_frames;
+    shot.reference_frames = static_cast<uint32_t>(core.reference_frames);
+    shot.frames_by_type[0] = static_cast<uint32_t>(core.frames_by_type[0]);
+    shot.frames_by_type[1] = static_cast<uint32_t>(core.frames_by_type[1]);
+    shot.holds_bridged = static_cast<uint32_t>(core.holds_bridged);
+    for (unsigned q = 0; q < NVT_MISS_KINDS; ++q) shot.ends[q] = static_cast<uint32_t>(core.ends[q]);
+    shot.merges = static_cast<uint32_t>(core.merges);
+    shot.peaks_max = static_cast<uint32_t>(core.peaks_max);
+    shot.peak_overflows = static_cast<uint32_t>(core.peak_overflows);
+    for (unsigned q = 0; q < NVT_SLOTS; ++q) {
+        const nvt_slot &slot = core.slots[q];
+        shot.slots[q].tracking_id = slot.active ? slot.tracking_id : 0;
+        shot.slots[q].age = slot.age;
+        shot.slots[q].missed = slot.missed;
+        shot.slots[q].x = slot.x;
+        shot.slots[q].y = slot.y;
+    }
+    memcpy(shot.reference, core.reference, sizeof shot.reference);
+    memcpy(shot.matrix, matrix, sizeof shot.matrix);
+    __atomic_add_fetch(&native_touch_snapshot_seq, 1u, __ATOMIC_RELEASE);
+}
+
 static void recordPaths(const nvt_touch_core &core, touch_trace_row frame) {
     IOLockLock(pathTrace.lock);
     if (!pathTrace.frozen) {
@@ -944,6 +984,7 @@ static void touchThread(void *, wait_result_t) {
                 native_touch_hold[13] = static_cast<uint32_t>(s->core->reference_frames);
                 native_touch_loop_step = 7;
                 native_touch_frames = native_touch_frames + 1;
+                if (__atomic_load_n(&native_touch_snapshot_request, __ATOMIC_ACQUIRE)) takeDiagSnapshot(*s->core, matrix, type, n);
                 if (n > 0 || gScriptedDown) {lastContact = mach_absolute_time(); dozeAsked = false;}
                 if (n > 0 || (n == 0 && !gScriptedDown)) {
                     native_touch_contacts = static_cast<uint32_t>(n);
