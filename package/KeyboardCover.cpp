@@ -118,7 +118,7 @@ class ShengKeyboardCover : public IOHIDDevice {
 
     // ShengTouchpadTiming, for `ioreg -r -c ShengKeyboardCover`: 32-bit little-endian words, layout 1, the touchpad reports, the
     // pointer reports sent, the touches the pause rule restarted, the gap buckets (Wn8030.h wn8030_gap_bucket), then the controller's
-    // 17 counters. Published at device start and at most once a second of report time.
+    // 17 counters. Published at device start, at most once a second of report time, and with each keep-awake command (tick).
     void publishTiming(uint32_t now) {
         if (timingSent && now - timingAt < 1000) return;
         timingSent = true; timingAt = now;
@@ -169,6 +169,14 @@ public:
         uint8_t copy[kLongestReport];
         memcpy(copy, bytes, length);
         gate->runAction(&ShengKeyboardCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));
+    }
+    // The probe's thread, with each keep-awake command: the record follows the controller's counters while no touchpad report
+    // arrives, so that `ioreg` tells an idle cover (frames and commands still counting) from one that stopped answering.
+    void tick() {
+#if NATIVE_COVER_POINTER
+        uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+        publishTiming(static_cast<uint32_t>(ns / 1000000));
+#endif
     }
     void setEnabled(bool on) {
         enabled = on ? 1 : 0;
@@ -262,6 +270,10 @@ extern "C" void sheng_keyboard_cover_input(IOService *device, const uint8_t *rep
 extern "C" void sheng_keyboard_cover_enable(IOService *device, bool enabled) {
     ShengKeyboardCover *cover = OSDynamicCast(ShengKeyboardCover, device);
     if (cover) cover->setEnabled(enabled);
+}
+extern "C" void sheng_keyboard_cover_tick(IOService *device) {
+    ShengKeyboardCover *cover = OSDynamicCast(ShengKeyboardCover, device);
+    if (cover) cover->tick();
 }
 extern "C" void sheng_keyboard_cover_output_sink(void (*sink)(void *, uint8_t), void *context) {
     gOutputContext = context;

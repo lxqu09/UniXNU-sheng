@@ -51,6 +51,7 @@ extern "C" void sheng_keyboard_cover_static_init(void) __asm__("__GLOBAL__sub_I_
 extern "C" IOService *sheng_keyboard_cover_allocate(void);
 extern "C" void sheng_keyboard_cover_input(IOService *, const uint8_t *, uint32_t);
 extern "C" void sheng_keyboard_cover_enable(IOService *, bool);
+extern "C" void sheng_keyboard_cover_tick(IOService *);
 extern "C" void sheng_keyboard_cover_output_sink(void (*)(void *, uint8_t), void *);
 extern "C" void sheng_battery_keyboard_attached(int) __attribute__((weak_import));
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
@@ -665,7 +666,12 @@ struct KeyboardIO {
     bool attached() const {return gKb->link.attached;}
     bool read() const {return handleFrame();}
     void consumed(uint32_t seen) const {native_keyboard_stats[5] = (int32_t)seen;}
-    bool power() const {setOutput(PinSleep, true); return control(WN8030_CMD_KEYBOARD_POWER, 1);}
+    bool power() const {
+        setOutput(PinSleep, true);
+        const bool ok = control(WN8030_CMD_KEYBOARD_POWER, 1);
+        if (gKb->hid) sheng_keyboard_cover_tick(gKb->hid);   // the counters reach `ioreg` while the touchpad is quiet too
+        return ok;
+    }
     bool apply() const {return applyInputState();}
     // No touchpad frame for a keep-awake interval: nothing shows that the cover still has its touchpad state.
     bool quiet() const {return nowMs() - gKb->lastTouchpad >= KeyboardService::keepaliveMs;}

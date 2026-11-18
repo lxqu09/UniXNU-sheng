@@ -107,9 +107,18 @@ int main() {
     CHECK(words[4 + WN8030_GAP_BUCKETS + 6] == 1234);
     CHECK(touch(2213, 2516) == 6);
     CHECK(record()[1] == 5);         // within the second: the record is not sent again
+    // The probe has the record sent with each keep-awake command too, so that it follows the controller's counters while no touchpad
+    // report arrives: an idle cover and one that stopped answering then differ in what `ioreg` shows.
+    native_keyboard_stats[6] = 4321; hostClockNs = 14213ull * 1000000;
+    const size_t beforeTick = reports.size();
+    sheng_keyboard_cover_tick(cover);
+    words = record();
+    CHECK(words[1] == 6 && words[4 + WN8030_GAP_BUCKETS + 6] == 4321 && reports.size() == beforeTick);   // six touchpad reports so far
     const size_t stamped = reports.size();
 #else
+    sheng_keyboard_cover_tick(cover);   // nothing to send without the pointer record
     const size_t stamped = 3001;
+    CHECK(reports.size() == stamped);
 #endif
     cover->stop(&provider); cover->submit(key, sizeof key);
     CHECK(reports.size() == stamped && allocations == allocated);
