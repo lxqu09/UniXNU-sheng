@@ -2,6 +2,8 @@
 // Minimal synchronous IOHID interface for exercising the real KeyboardCover.cpp on the host.
 #pragma once
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -20,6 +22,12 @@ inline bool failCapacity = false, failGateAdd = false, failSuperStart = false;
 inline std::function<void()> reportCallback;
 inline std::vector<std::vector<uint8_t>> reports;
 inline std::vector<const void *> descriptors;
+inline std::vector<std::string> logLines;
+inline void IOLog(const char *format, ...) __attribute__((format(printf, 1, 2)));
+inline void IOLog(const char *format, ...) {
+    char line[256]; va_list args; va_start(args, format); std::vsnprintf(line, sizeof line, format, args); va_end(args);
+    logLines.push_back(line);
+}
 class OSObject {
 public:
     OSObject() {++liveObjects;}

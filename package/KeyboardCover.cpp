@@ -18,6 +18,8 @@
 // touchpad's finger collections ("createEventForDigitizerCollection generates null event"; only Apple's own trackpads have a driver).
 // There the device is a keyboard and a pointer: the touchpad report becomes relative motion, scroll steps and two buttons
 // (Wn8030.c wn8030_pointer_report_at, with each report's arrival time), and the folded cover is silenced by KeyboardProbe.cpp alone.
+// Four fingers on the touchpad are not a pointer: a swipe left or right sends Control + Right or Left Arrow (next or previous space)
+// and one up sends Control + Up Arrow (Mission Control), as keyboard reports on top of the keys held (Wn8030.c wn8030_gesture_report).
 #include <IOKit/hid/IOHIDDevice.h>
 #include <kern/clock.h>
 #include "Wn8030.h"
@@ -115,6 +117,19 @@ class ShengKeyboardCover : public IOHIDDevice {
     struct wn8030_pointer pointer = {};
     uint32_t timingAt = 0;
     bool timingSent = false;
+    struct wn8030_gesture gesture = {};
+    // The last keyboard report from the cover, to put the swipe's shortcut on top of the keys held.
+    uint8_t heldKeys[WN8030_KEYBOARD_REPORT] = {WN8030_KEYBOARD_ID};
+    // The first touchpad reports with more than the three contacts the cover holds fingers for, and the one after each, in the log.
+    unsigned wideLogged = 0;
+    bool logNext = false;
+
+    void logTouchpad(const uint8_t *bytes, bool next) {
+        char hex[2 * WN8030_TOUCHPAD_REPORT + 1];
+        for (unsigned i = 0; i < WN8030_TOUCHPAD_REPORT; ++i) snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
+        IOLog("sheng keyboard: touchpad report with %u contacts%s: %s\n", bytes[WN8030_TOUCHPAD_REPORT - 1],
+              next ? " (the one after)" : "", hex);
+    }
 
     // ShengTouchpadTiming, for `ioreg -r -c ShengKeyboardCover`: 32-bit little-endian words, layout 1, the touchpad reports, the
     // pointer reports sent, the touches the pause rule restarted, the gap buckets (Wn8030.h wn8030_gap_bucket), then the controller's
@@ -129,6 +144,13 @@ class ShengKeyboardCover : public IOHIDDevice {
         setProperty("ShengTouchpadTiming", words, sizeof words);
     }
 #endif
+
+    // Hands one report to the system; the report is copied before the gate runs.
+    void deliver(const uint8_t *bytes, uint32_t length) {
+        uint8_t copy[kLongestReport];
+        memcpy(copy, bytes, length);
+        gate->runAction(&ShengKeyboardCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));
+    }
 
     static IOReturn submitAction(OSObject *owner, void *bytes, void *length, void *, void *) {
         ShengKeyboardCover *self = OSDynamicCast(ShengKeyboardCover, owner);
@@ -156,19 +178,39 @@ public:
 #if NATIVE_COVER_POINTER
         // Called from the probe's thread only, which owns the pointer state.
         uint8_t moved[WN8030_POINTER_REPORT];
+        if (bytes[0] == kKeyboardId && length == WN8030_KEYBOARD_REPORT) memcpy(heldKeys, bytes, length);
         if (bytes[0] == kTouchpadId) {
             if (length != WN8030_TOUCHPAD_REPORT) return;
             uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
             const uint32_t now = static_cast<uint32_t>(ns / 1000000);
+            if (logNext) {logNext = false; logTouchpad(bytes, true);}
+            else if (bytes[WN8030_TOUCHPAD_REPORT - 1] > kMaxContacts && wideLogged < 4) {
+                ++wideLogged; logNext = true; logTouchpad(bytes, false);
+            }
+            enum wn8030_gesture_action action = Wn8030GestureNone;
+            if (wn8030_gesture_report(&gesture, bytes, now, &action)) {
+                // The swipe is not the pointer's, but a button held by a finger from before it is let go of.
+                const uint8_t none[WN8030_TOUCHPAD_REPORT] = {kTouchpadId};
+                const unsigned idle = wn8030_pointer_report_at(&pointer, none, now, moved);
+                if (idle) deliver(moved, idle);
+                publishTiming(now);
+                uint8_t press[WN8030_KEYBOARD_REPORT], release[WN8030_KEYBOARD_REPORT];
+                if (action != Wn8030GestureNone && wn8030_shortcut_reports(heldKeys, wn8030_gesture_usage(action), press, release)) {
+                    deliver(press, sizeof press);
+                    deliver(release, sizeof release);
+                }
+                if (action == Wn8030GestureNext) IOLog("sheng keyboard: four-finger swipe, %s\n", "next space");
+                else if (action == Wn8030GesturePrevious) IOLog("sheng keyboard: four-finger swipe, %s\n", "previous space");
+                else if (action == Wn8030GestureMissionControl) IOLog("sheng keyboard: four-finger swipe, %s\n", "Mission Control");
+                return;
+            }
             length = wn8030_pointer_report_at(&pointer, bytes, now, moved);
             publishTiming(now);
             if (!length) return;
             bytes = moved;
         }
 #endif
-        uint8_t copy[kLongestReport];
-        memcpy(copy, bytes, length);
-        gate->runAction(&ShengKeyboardCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));
+        deliver(bytes, length);
     }
     // The probe's thread, with each keep-awake command: the record follows the controller's counters while no touchpad report
     // arrives, so that `ioreg` tells an idle cover (frames and commands still counting) from one that stopped answering.

@@ -114,6 +114,73 @@ int main() {
     sheng_keyboard_cover_tick(cover);
     words = record();
     CHECK(words[1] == 6 && words[4 + WN8030_GAP_BUCKETS + 6] == 4321 && reports.size() == beforeTick);   // six touchpad reports so far
+    // Four fingers on the touchpad are a swipe, not a pointer. The cover's reports hold three finger slots; pad4 fills all three with
+    // contact ids 1, 2 and 3 side by side (X x-100, x, x+100, all at Y y) and states the contact count, which may be 4.
+    auto pad4 = [&](uint64_t ms, uint8_t count, uint16_t x, uint16_t y, uint8_t buttons) {
+        uint8_t pad[WN8030_TOUCHPAD_REPORT] = {WN8030_TOUCHPAD_ID, buttons};
+        for (unsigned f = 0; f < 3; ++f) {
+            uint8_t *p = pad + 2 + 6 * f;
+            const uint16_t fx = uint16_t(x + 100 * (int(f) - 1));
+            p[0] = 7; p[1] = uint8_t(f + 1); p[2] = uint8_t(fx); p[3] = uint8_t(fx >> 8); p[4] = uint8_t(y); p[5] = uint8_t(y >> 8);
+        }
+        pad[WN8030_TOUCHPAD_REPORT - 1] = count;
+        hostClockNs = ms * 1000000;
+        cover->submit(pad, sizeof pad);
+    };
+    auto lift = [&](uint64_t ms) {
+        uint8_t pad[WN8030_TOUCHPAD_REPORT] = {WN8030_TOUCHPAD_ID};
+        hostClockNs = ms * 1000000;
+        cover->submit(pad, sizeof pad);
+    };
+    auto moves = [&](const std::vector<uint8_t> &r) {   // a pointer report with displacement or scroll
+        return r[0] == WN8030_POINTER_ID && (r[2] || r[3] || r[4] || r[5] || r[6] || r[7]);
+    };
+    {   // A click held by one finger is released when the swipe starts, not left as a drag.
+        uint8_t one[WN8030_TOUCHPAD_REPORT] = {WN8030_TOUCHPAD_ID, 1, 7, 1, 0xe8, 0x03, 0xe8, 0x03};
+        one[WN8030_TOUCHPAD_REPORT - 1] = 1;
+        hostClockNs = 14400ull * 1000000;
+        cover->submit(one, sizeof one);
+        CHECK(reports.back().size() == WN8030_POINTER_REPORT && reports.back()[0] == WN8030_POINTER_ID && reports.back()[1] == 1);
+        const size_t before = reports.size();
+        pad4(14413, 4, 1000, 1000, 0);
+        CHECK(reports.size() == before + 1 && reports.back()[0] == WN8030_POINTER_ID && reports.back()[1] == 0 && !moves(reports.back()));
+        lift(14426);
+    }
+    {   // A swipe to the left sends Control + Right Arrow on top of the keys held, then lets go of it.
+        const uint8_t held[9] = {5, 2, 0, 4, 0, 0, 0, 0, 0};
+        cover->submit(held, sizeof held);
+        const size_t before = reports.size();
+        unsigned step = 0;
+        for (int x = 2000; x >= 1400; x -= 50) pad4(14600 + 13 * step++, 4, uint16_t(x), 1000, 0);
+        lift(14600 + 13 * step);
+        const uint8_t press[9] = {5, 3, 0, 4, 0x4f, 0, 0, 0, 0};
+        unsigned keyboards = 0;
+        for (size_t i = before; i < reports.size(); ++i) {
+            CHECK(!moves(reports[i]));
+            if (reports[i][0] != WN8030_KEYBOARD_ID) continue;
+            CHECK(reports[i] == std::vector<uint8_t>(keyboards ? held : press, (keyboards ? held : press) + 9));
+            ++keyboards;
+        }
+        CHECK(keyboards == 2);
+        CHECK(std::count(logLines.begin(), logLines.end(), "sheng keyboard: four-finger swipe, next space\n") == 1);
+        // The first four wide reports and the one after each are logged, then no more (the one after is not counted as wide).
+        const auto lines = [](const char *part) {
+            return std::count_if(logLines.begin(), logLines.end(), [&](const std::string &l) {return l.find(part) != std::string::npos;});
+        };
+        CHECK(lines("touchpad report with") == 8 && lines("(the one after)") == 4);
+    }
+    {   // Three fingers still scroll.
+        bool scrolled = false;
+        for (unsigned i = 0; i < 5; ++i) {
+            const size_t before = reports.size();
+            pad4(15000 + 13 * i, 3, 1000, uint16_t(1000 + 50 * i), 0);
+            for (size_t j = before; j < reports.size(); ++j) scrolled = scrolled || (reports[j][0] == WN8030_POINTER_ID && reports[j][6]);
+        }
+        CHECK(scrolled);
+        lift(15100);
+    }
+    const uint8_t released[9] = {5, 0, 0, 0, 0, 0, 0, 0, 0};
+    cover->submit(released, sizeof released);
     const size_t stamped = reports.size();
 #else
     sheng_keyboard_cover_tick(cover);   // nothing to send without the pointer record
