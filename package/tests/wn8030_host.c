@@ -423,6 +423,12 @@ int main(int argc, char **argv)
             CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 490, 1000 + 300, ids, &a) == 1 && a == Wn8030GestureNone);
             CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 700, 1000 + 300, ids, &a) == 1 && a == Wn8030GestureNext);
         }
+        {   /* up needs Y twice X: 500 up with 300 aside is no action, with 200 aside Mission Control */
+            struct wn8030_gesture g = {0}; t = 1000;
+            CHECK(swipe_feed(&g, &t, 4, 3, 2000, 1000, ids, &a) == 1 && a == Wn8030GestureNone);
+            CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 300, 1000 + 500, ids, &a) == 1 && a == Wn8030GestureNone);
+            CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 200, 1000 + 500, ids, &a) == 1 && a == Wn8030GestureMissionControl);
+        }
         {   /* continuation reports are ignored: Next comes at the same displacement as without them */
             struct wn8030_gesture g = {0}; t = 1000; int at = -1;
             for (int i = 0; i <= 12; ++i) {
@@ -449,16 +455,74 @@ int main(int argc, char **argv)
                 for (int i = 0; i <= 12; ++i) {
                     CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1); nexts += a == Wn8030GestureNext;
                 }
-                CHECK(swipe_feed(&g, &t, 0, 0, 0, 0, ids, &a) == 1 && !g.active);
+                CHECK(swipe_feed(&g, &t, 4, 0, 0, 0, ids, &a) == 1 && !g.active);   /* the fingers leave: a count, none touching */
             }
             CHECK(nexts == 2 && g.swipes == 2);
         }
-        {   /* a pause ends the swipe */
+        {   /* a report with count 0 is the rest of a frame and does not end the swipe, though its contact does not touch */
+            static const uint8_t lifted[2] = {0x04, 0x00};   /* a finger that lifted; a palm wn8030_touchpad_report lifted */
+            struct wn8030_gesture g = {0}; t = 1000; unsigned nexts = 0;
+            for (int i = 0; i <= 10; ++i) {
+                CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1); nexts += a == Wn8030GestureNext;
+            }
+            CHECK(nexts == 1);
+            for (int k = 0; k < 2; ++k) {
+                const uint16_t x = 1500, y = 1000; const uint8_t id = 4; uint8_t r[WN8030_TOUCHPAD_REPORT];
+                swipe_report(r, 0, 1, &x, &y, &id);
+                r[2] = lifted[k];
+                t += 13;
+                CHECK(wn8030_gesture_report(&g, r, t, &a) == 1 && a == Wn8030GestureNone && g.active);
+            }
+            /* The same fingers go on another 550 counts: still the one swipe, which has had its action. */
+            for (int i = 11; i <= 22; ++i) {
+                CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1 && a == Wn8030GestureNone);
+            }
+            CHECK(g.swipes == 1 && g.active);
+            CHECK(swipe_feed(&g, &t, 1, 0, 0, 0, ids, &a) == 1 && a == Wn8030GestureNone && !g.active);
+        }
+        {   /* a pause ends the swipe: a report exactly WN8030_POINTER_GAP_MS after the one before is still in it, one more ms is not */
             struct wn8030_gesture g = {0}; t = 1000;
             for (int i = 0; i <= 3; ++i) CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1);
             CHECK(g.active);
-            t += 61 - 13;
+            t += WN8030_POINTER_GAP_MS - 13;
+            CHECK(swipe_feed(&g, &t, 1, 1, 1000, 1000, ids, &a) == 1 && g.active && a == Wn8030GestureNone);
+            t += WN8030_POINTER_GAP_MS + 1 - 13;
             CHECK(swipe_feed(&g, &t, 1, 1, 1000, 1000, ids, &a) == 0 && !g.active && a == Wn8030GestureNone);
+        }
+        {   /* a palm is not a finger: four contacts of which wn8030_touchpad_report lifted two palms are the pointer's */
+            struct wn8030_gesture g = {0}; t = 1000;
+            uint8_t raw[WN8030_TOUCHPAD_REPORT], r[WN8030_TOUCHPAD_REPORT];
+            for (int i = 0; i <= 12; ++i) {   /* 600 counts to the left */
+                const uint16_t x[3] = {(uint16_t)(2000 - 50 * i), (uint16_t)(1900 - 50 * i), (uint16_t)(2100 - 50 * i)};
+                const uint16_t y[3] = {1000, 400, 400};
+                swipe_report(raw, 4, 3, x, y, ids);
+                raw[2 + 6] = raw[2 + 12] = 0x03;   /* touching, without confidence */
+                CHECK(wn8030_touchpad_report(raw, r) == 2 && (r[2] & 1u) && !(r[2 + 6] & 1u) && !(r[2 + 12] & 1u));
+                t += 13;
+                CHECK(wn8030_gesture_report(&g, r, t, &a) == 0 && a == Wn8030GestureNone && !g.active);
+            }
+            CHECK(g.swipes == 0);
+            /* three fingers touching: a swipe as before */
+            for (int i = 0; i <= 12; ++i) {
+                CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1);
+                CHECK(a == (i == 10 ? Wn8030GestureNext : Wn8030GestureNone));
+            }
+            CHECK(g.swipes == 1);
+        }
+        {   /* during a swipe a palm-lifted slot carries no travel: the one finger left moving 600 counts sends nothing */
+            struct wn8030_gesture g = {0}; t = 1000;
+            for (int i = 0; i <= 3; ++i) CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1);
+            uint8_t raw[WN8030_TOUCHPAD_REPORT], r[WN8030_TOUCHPAD_REPORT];
+            for (int i = 0; i <= 12; ++i) {
+                const uint16_t x[3] = {(uint16_t)(1800 - 50 * i), 1700, 1900};
+                const uint16_t y[3] = {1000, 400, 400};
+                swipe_report(raw, 4, 3, x, y, ids);
+                raw[2 + 6] = raw[2 + 12] = 0x03;
+                CHECK(wn8030_touchpad_report(raw, r) == 2);
+                t += 13;
+                CHECK(wn8030_gesture_report(&g, r, t, &a) == 1 && a == Wn8030GestureNone && g.active);
+            }
+            CHECK(g.swipes == 0);
         }
         {   /* changed contact ids re-anchor */
             struct wn8030_gesture g = {0}; t = 1000;

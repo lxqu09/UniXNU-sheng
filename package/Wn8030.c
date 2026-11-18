@@ -284,7 +284,6 @@ unsigned wn8030_pointer_report_at(struct wn8030_pointer *state, const uint8_t to
     return WN8030_POINTER_REPORT;
 }
 
-
 int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
                           enum wn8030_gesture_action *action)
 {
@@ -310,21 +309,25 @@ int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN803
     if (fingers) {x /= (int32_t)fingers; y /= (int32_t)fingers;}
     int same = fingers == g->fingers;
     for (uint32_t f = 0; same && f < fingers; ++f) same = ids[f] == g->ids[f];
+    /* Four fingers: a frame's first report with four or more contacts and all three of its slots touching. A palm among them,
+     * which wn8030_touchpad_report lifted, leaves a slot that does not touch. */
+    const int four = count >= WN8030_GESTURE_CONTACTS && fingers == WN8030_TOUCHPAD_FINGERS;
     if (!g->active) {
-        if (count < WN8030_GESTURE_CONTACTS) return 0;
+        if (!four) return 0;
         g->active = 1; g->fired = 0;
-        g->anchored = 0;
-        same = 0;   /* the start is set below from this report's fingers, if any */
-    } else if (!fingers) {
-        /* Every finger is up: the swipe is over, and this report is still part of it. */
+        same = 0;   /* the start is set below from this report's fingers */
+    } else if (count && !fingers) {
+        /* A frame's first report with no finger touching: the swipe is over, and this report is still part of it. A report with
+         * count 0 is the rest of a frame and never ends it, whatever its contact does (lifted, or a palm wn8030_touchpad_report
+         * lifted). */
         g->active = 0;
         return 1;
     }
-    /* Reports with fewer than four contacts (the rest of a frame, or fingers lifting) carry no travel. */
-    if (count < WN8030_GESTURE_CONTACTS || !fingers) return 1;
-    if (!g->anchored || !same) {
+    /* Other reports (the rest of a frame, fingers lifting, a palm among the contacts) carry no travel. */
+    if (!four) return 1;
+    if (!same) {
         /* A new group of fingers starts from where it is: no jump. */
-        g->anchored = 1; g->fingers = (uint8_t)fingers;
+        g->fingers = (uint8_t)fingers;
         for (uint32_t f = 0; f < WN8030_TOUCHPAD_FINGERS; ++f) g->ids[f] = ids[f];
         g->x0 = x; g->y0 = y;
         return 1;
