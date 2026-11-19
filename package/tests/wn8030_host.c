@@ -372,18 +372,31 @@ int main(int argc, char **argv)
 #undef FINGER
 #undef S16
     }
-    {   /* Four-finger swipes. */
+    {   /* Three-finger swipes. The cover reports three fingers as one report with contact count 3 (on hardware it never reported
+         * more, cd30); a count above three, should a cover split a frame, starts a swipe as well. */
         static const uint8_t ids[3] = {1, 2, 3}, other[3] = {4, 5, 6};
         enum wn8030_gesture_action a;
         uint32_t t;
-        {   /* three fingers are not a swipe */
+        {   /* two fingers are not a swipe: they scroll */
             struct wn8030_gesture g = {0}; t = 1000;
             for (int i = 0; i <= 20; ++i) {
-                CHECK(swipe_feed(&g, &t, 3, 3, 2000 - 50 * i, 1000, ids, &a) == 0 && a == Wn8030GestureNone);
+                CHECK(swipe_feed(&g, &t, 2, 2, 2000 - 50 * i, 1000, ids, &a) == 0 && a == Wn8030GestureNone);
             }
             CHECK(g.wide == 0 && !g.active && g.swipes == 0);
         }
-        {   /* left swipe sends Next once */
+        {   /* three fingers in a report of count 3: a left swipe sends Next once */
+            struct wn8030_gesture g = {0}; t = 1000;
+            for (int i = 0; i <= 9; ++i) {
+                CHECK(swipe_feed(&g, &t, 3, 3, 2000 - 50 * i, 1000, ids, &a) == 1 && a == Wn8030GestureNone);
+            }
+            CHECK(swipe_feed(&g, &t, 3, 3, 2000 - 500, 1000, ids, &a) == 1 && a == Wn8030GestureNext);
+            for (int i = 11; i <= 20; ++i) {
+                CHECK(swipe_feed(&g, &t, 3, 3, 2000 - 50 * i, 1000, ids, &a) == 1 && a == Wn8030GestureNone);
+            }
+            CHECK(g.swipes == 1 && g.wide == 0);
+            CHECK(swipe_feed(&g, &t, 3, 0, 0, 0, ids, &a) == 1 && !g.active && g.ends == 1);   /* the fingers leave */
+        }
+        {   /* the same with reports of count 4: Next once, every report counted wide */
             struct wn8030_gesture g = {0}; t = 1000; unsigned sent = 0;
             for (int i = 0; i <= 9; ++i) {
                 CHECK(swipe_feed(&g, &t, 4, 3, 2000 - 50 * i, 1000, ids, &a) == 1 && a == Wn8030GestureNone); ++sent;

@@ -197,13 +197,14 @@ unsigned wn8030_pointer_report(struct wn8030_pointer *state, const uint8_t touch
 unsigned wn8030_pointer_report_at(struct wn8030_pointer *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
                                   uint8_t out[WN8030_POINTER_REPORT]);
 
-/* A four-finger swipe on the touchpad: left and right switch spaces, up opens Mission Control, down does nothing. The cover's touchpad
- * reports hold three fingers, so a frame of four is taken to come as a report whose contact count (the last byte) is 4 with three
- * fingers in it, then reports with count 0 for the rest of that frame, until the next frame. That split form (the hybrid mode of
- * Windows precision touchpads) is inferred from the report descriptor of the community Linux driver, whose contact count goes up to 8;
- * it has not been measured on the hardware. The swipe is the travel of the centre of the three fingers, in controller counts (Y as
- * wn8030_touchpad_report gives it, growing away from the user). */
-#define WN8030_GESTURE_CONTACTS 4u
+/* A three-finger swipe on the touchpad: left and right switch spaces, up opens Mission Control, down does nothing. Three fingers, not
+ * four: on hardware (cd30, 2026-11-20) the cover never sent a contact count (the last byte) above 3 with four fingers on the pad, so
+ * four fingers come as three, and the design's fallback applies (three fingers swipe and no longer scroll; two fingers scroll). A
+ * frame of more contacts than a report holds, should a cover send one, is taken to come as a report whose count is above 3 with three
+ * fingers in it, then reports with count 0 for the rest of that frame (the hybrid mode of Windows precision touchpads, inferred from
+ * the community Linux driver's report descriptor); it starts a swipe too. The swipe is the travel of the centre of the three fingers,
+ * in controller counts (Y as wn8030_touchpad_report gives it, growing away from the user). */
+#define WN8030_GESTURE_CONTACTS 3u
 #define WN8030_GESTURE_X_COUNTS 490
 #define WN8030_GESTURE_UP_COUNTS 440
 enum wn8030_gesture_action {Wn8030GestureNone, Wn8030GestureNext, Wn8030GesturePrevious, Wn8030GestureMissionControl};
@@ -217,8 +218,8 @@ struct wn8030_gesture {
     uint32_t ends;         /* swipes ended: by a report with a contact count and no finger touching, or by a pause */
 };
 /* Takes every touchpad report (processed by wn8030_touchpad_report) with its arrival time. Returns 1 when the report belongs to a
- * four-finger swipe and the pointer must not use it, 0 when it is the pointer's. *action is the action to send now: at most one per
- * swipe. A swipe starts on a report with 4 or more contacts and all three of its slots touching: a palm, which wn8030_touchpad_report
+ * three-finger swipe and the pointer must not use it, 0 when it is the pointer's. *action is the action to send now: at most one per
+ * swipe. A swipe starts on a report with 3 or more contacts and all three of its slots touching: a palm, which wn8030_touchpad_report
  * lifted, leaves a slot that does not touch, and such a report is the pointer's. Travel is taken from such reports only, between those
  * with the contact ids the swipe is measured from (other ids start again from where they are). The swipe lasts until a report with a
  * contact count of 1 or more has no finger touching, or WN8030_POINTER_GAP_MS passes between two reports. A report with count 0 (the

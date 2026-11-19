@@ -379,11 +379,11 @@ int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN803
     if (fingers) {x /= (int32_t)fingers; y /= (int32_t)fingers;}
     int same = fingers == g->fingers;
     for (uint32_t f = 0; same && f < fingers; ++f) same = ids[f] == g->ids[f];
-    /* Four fingers: a frame's first report with four or more contacts and all three of its slots touching. A palm among them,
+    /* Three fingers: a frame's first report with three or more contacts and all three of its slots touching. A palm among them,
      * which wn8030_touchpad_report lifted, leaves a slot that does not touch. */
-    const int four = count >= WN8030_GESTURE_CONTACTS && fingers == WN8030_TOUCHPAD_FINGERS;
+    const int group = count >= WN8030_GESTURE_CONTACTS && fingers == WN8030_TOUCHPAD_FINGERS;
     if (!g->active) {
-        if (!four) return 0;
+        if (!group) return 0;
         g->active = 1; g->fired = 0;
         same = 0;   /* the start is set below from this report's fingers */
     } else if (count && !fingers) {
@@ -394,7 +394,7 @@ int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN803
         return 1;
     }
     /* Other reports (the rest of a frame, fingers lifting, a palm among the contacts) carry no travel. */
-    if (!four) return 1;
+    if (!group) return 1;
     if (!same) {
         /* A new group of fingers starts from where it is: no jump. */
         g->fingers = (uint8_t)fingers;

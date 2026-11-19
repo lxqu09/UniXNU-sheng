@@ -18,7 +18,7 @@
 // touchpad's finger collections ("createEventForDigitizerCollection generates null event"; only Apple's own trackpads have a driver).
 // There the device is a keyboard and a pointer: the touchpad report becomes relative motion, scroll steps and two buttons
 // (Wn8030.c wn8030_pointer_report_at, with each report's arrival time), and the folded cover is silenced by KeyboardProbe.cpp alone.
-// Four fingers on the touchpad are not a pointer: a swipe left or right sends Control + Right or Left Arrow (next or previous space)
+// Three fingers on the touchpad are not a pointer: a swipe left or right sends Control + Right or Left Arrow (next or previous space)
 // and one up sends Control + Up Arrow (Mission Control), as keyboard reports on top of the keys held (Wn8030.c wn8030_gesture_report).
 #include <IOKit/hid/IOHIDDevice.h>
 #include <kern/clock.h>
@@ -210,7 +210,7 @@ public:
                         deliver(press, sizeof press);
                         deliver(release, sizeof release);
                     }
-                    IOLog("sheng keyboard: four-finger swipe, %s%s (swipes %u, wide reports %u)\n", kActions[action],
+                    IOLog("sheng keyboard: three-finger swipe, %s%s (swipes %u, wide reports %u)\n", kActions[action],
                           sent ? "" : ", not sent", gesture.swipes, gesture.wide);
                 }
                 return;
