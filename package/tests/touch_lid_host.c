@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests of the touchscreen's lid gate (package/TouchLid.h): while the keyboard cover is closed over the screen, the first touch
+// Host tests of the touchscreen's lid gate and feed steps (package/TouchLid.h): while the keyboard cover is closed over the screen, the first touch
 // frame becomes one frame with no contacts (every contact lifts) and later frames are dropped; opening the cover passes frames again.
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +40,25 @@ static void closed_at_first_frame_lifts(void)
     CHECK(touch_lid_gate_step(&gate, true) == TouchLidRelease);
 }
 
+static void lid_feed_close_lifts_once_open_rebuilds_once(void)
+{
+    struct touch_lid_feed feed = TOUCH_LID_FEED_INIT;
+    for (int i = 0; i < 3; ++i) CHECK(touch_lid_feed_step(&feed, false) == TouchLidFeed);
+    CHECK(touch_lid_feed_step(&feed, true) == TouchLidLift);
+    for (int i = 0; i < 50; ++i) CHECK(touch_lid_feed_step(&feed, true) == TouchLidSkip);
+    CHECK(touch_lid_feed_step(&feed, false) == TouchLidRebuild);
+    for (int i = 0; i < 3; ++i) CHECK(touch_lid_feed_step(&feed, false) == TouchLidFeed);
+    CHECK(touch_lid_feed_step(&feed, true) == TouchLidLift);
+}
+
+static void lid_feed_closed_at_first_frame(void)
+{
+    struct touch_lid_feed feed = TOUCH_LID_FEED_INIT;
+    CHECK(touch_lid_feed_step(&feed, true) == TouchLidLift);
+    CHECK(touch_lid_feed_step(&feed, true) == TouchLidSkip);
+    CHECK(touch_lid_feed_step(&feed, false) == TouchLidRebuild);
+}
+
 static void lid_state_word(void)
 {
     // The keyboard probe publishes the lid as a word; only 1 is closed.
@@ -54,6 +73,8 @@ int main(void)
     closing_lifts_once_then_drops();
     opening_passes_and_closing_again_lifts_again();
     closed_at_first_frame_lifts();
+    lid_feed_close_lifts_once_open_rebuilds_once();
+    lid_feed_closed_at_first_frame();
     lid_state_word();
     printf("checks %u\n", checks);
     return 0;

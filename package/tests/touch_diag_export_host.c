@@ -37,6 +37,7 @@ int main(void)
     snapshot.quiet_frames = 0; snapshot.reference_frames = 456;
     snapshot.frames_by_type[0] = 34; snapshot.frames_by_type[1] = 1200;
     snapshot.holds_bridged = 3; snapshot.merges = 4; snapshot.peaks_max = 5; snapshot.peak_overflows = 6;
+    snapshot.rebuilds_lid = 2; snapshot.rebuilds_heal = 1; snapshot.abnormal_frames = 17; snapshot.stylus_frames = 345; snapshot.lid_skipped = 6789;
     for (unsigned i = 0; i < SHENG_TOUCH_DIAG_ENDS; ++i) snapshot.ends[i] = 10 + i;
     snapshot.slots[0].tracking_id = 1; snapshot.slots[0].age = 400; snapshot.slots[0].x = 15240; snapshot.slots[0].y = 10160;
     snapshot.slots[5].tracking_id = 2; snapshot.slots[5].age = 9; snapshot.slots[5].missed = 2; snapshot.slots[5].x = 30000;
@@ -56,6 +57,7 @@ int main(void)
     text[length] = 0;
     CHECK(!strcmp(line("touch frame "), "touch frame fresh=1 frames=1234 type=4 contacts=2 reference=1 quiet=0 reference-frames=456 type2=34 type4=1200"));
     CHECK(!strcmp(line("touch ends "), "touch ends none=10 far=11 weak=12 palm=13 taken=14 bridged=3 merges=4 peaks-max=5 overflows=6"));
+    CHECK(!strcmp(line("touch rebuilds "), "touch rebuilds lid=2 heal=1 abnormal=17 stylus=345 lid-skipped=6789"));
     CHECK(!strcmp(line("touch doze "), "touch doze requests=7 refused=1 wakes=3 announced=4"));
     // Where the frame is furthest from the reference (row,column), and how many nodes are beyond each threshold.
     CHECK(!strcmp(line("touch delta "),

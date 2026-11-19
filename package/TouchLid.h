@@ -2,7 +2,9 @@
 // The touchscreen follows the keyboard cover's lid (macOS). Closed over the screen, the cover lies on the glass and the panel reports
 // up to ten contacts that come and go about 120 times a second; macOS's WindowServer takes no touchscreen events ("Invalid event
 // type: 11") and its gesture handling stops answering under such a stream. While the lid is closed the first frame is published with
-// no contacts, so every contact lifts, and later frames are dropped; opening the cover passes frames again. KeyboardProbe.cpp owns the
+// no contacts, so every contact lifts, and later frames are dropped; opening the cover passes frames again. The touch thread goes
+// further with touch_lid_feed_step: while the lid is closed it does not read or process frames at all (the cover and the stylus-mode
+// frames would poison the reference), and the first frame after opening rebuilds the reference. KeyboardProbe.cpp owns the
 // lid's hall sensor (GPIO 171) and publishes it in native_keyboard_lid_closed once its thread serves the cover, so a cover that never
 // comes up leaves the touchscreen as it was. Host-tested by tests/touch_lid_host.c.
 #ifndef SHENG_TOUCH_LID_H
@@ -15,6 +17,10 @@
 enum touch_lid_action {TouchLidPass, TouchLidRelease, TouchLidDrop};
 struct touch_lid_gate {bool released;};
 #define TOUCH_LID_GATE_INIT {false}
+
+enum touch_lid_feed_action {TouchLidFeed, TouchLidLift, TouchLidSkip, TouchLidRebuild};
+struct touch_lid_feed {bool lifted;};
+#define TOUCH_LID_FEED_INIT {false}
 
 // The keyboard probe's word: 1 while the lid sensor sees the cover closed over the screen.
 static inline bool touch_lid_closed_word(uint32_t word) {return word == 1;}
@@ -31,6 +37,23 @@ static inline enum touch_lid_action touch_lid_gate_step(struct touch_lid_gate *g
         return TouchLidRelease;
     }
     return TouchLidDrop;
+}
+
+// One new touch frame, before it is read in full. Closed: the first frame lifts every contact (TouchLidLift: publish no contacts,
+// do not read or process it), later ones are skipped. The first frame after opening rebuilds the reference (TouchLidRebuild:
+// nvt_touch_rebuild, then process it); later ones are fed.
+static inline enum touch_lid_feed_action touch_lid_feed_step(struct touch_lid_feed *feed, bool closed)
+{
+    if (closed) {
+        if (feed->lifted) return TouchLidSkip;
+        feed->lifted = true;
+        return TouchLidLift;
+    }
+    if (feed->lifted) {
+        feed->lifted = false;
+        return TouchLidRebuild;
+    }
+    return TouchLidFeed;
 }
 
 #endif

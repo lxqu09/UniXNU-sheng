@@ -24,6 +24,8 @@ struct sheng_touch_snapshot {
     uint32_t reference_frames;    // frames that moved the reference
     uint32_t frames_by_type[2];   // type 2, type 4
     uint32_t holds_bridged, ends[SHENG_TOUCH_DIAG_ENDS], merges, peaks_max, peak_overflows;
+    uint32_t rebuilds_lid, rebuilds_heal;   // reference rebuilds after the lid opened, and after abnormal frames
+    uint32_t abnormal_frames, stylus_frames, lid_skipped;   // frames flagged abnormal, in stylus mode, and not read while the lid was closed
     struct {int32_t tracking_id, age, missed, x, y;} slots[SHENG_TOUCH_DIAG_SLOTS];   // tracking_id 0: no finger
     int16_t reference[SHENG_TOUCH_DIAG_NODES];
     int16_t matrix[SHENG_TOUCH_DIAG_NODES];
@@ -60,7 +62,7 @@ static inline int sheng_touch_diag_line(char *out, size_t *total, size_t cap, co
 
 // The snapshot as text in out, whole lines only; the bytes written (at most cap). doze: requests, requests the firmware refused,
 // wakes since the last request, the type of the last frame announced. fresh: the snapshot is of a frame that came after the reader
-// asked. Lines: "touch frame", "touch ends", "touch doze", "touch delta" (the frame minus the reference: its extremes as
+// asked. Lines: "touch frame", "touch ends", "touch rebuilds", "touch doze", "touch delta" (the frame minus the reference: its extremes as
 // value@row,column and the nodes at or beyond the noise, peak and down thresholds in either direction), "slot N" for each tracked
 // finger (0.1 px), then "row N:" with the delta of each of its sixty nodes.
 static inline size_t sheng_touch_diag_text(const struct sheng_touch_snapshot *snapshot, const uint32_t doze[4], int fresh, char *out,
@@ -89,6 +91,13 @@ static inline size_t sheng_touch_diag_text(const struct sheng_touch_snapshot *sn
     at = sheng_touch_diag_field(line, at, sizeof line, " merges=", snapshot->merges);
     at = sheng_touch_diag_field(line, at, sizeof line, " peaks-max=", snapshot->peaks_max);
     at = sheng_touch_diag_field(line, at, sizeof line, " overflows=", snapshot->peak_overflows);
+    if (!sheng_touch_diag_line(out, &total, cap, line, at)) return total;
+
+    at = sheng_touch_diag_field(line, 0, sizeof line, "touch rebuilds lid=", snapshot->rebuilds_lid);
+    at = sheng_touch_diag_field(line, at, sizeof line, " heal=", snapshot->rebuilds_heal);
+    at = sheng_touch_diag_field(line, at, sizeof line, " abnormal=", snapshot->abnormal_frames);
+    at = sheng_touch_diag_field(line, at, sizeof line, " stylus=", snapshot->stylus_frames);
+    at = sheng_touch_diag_field(line, at, sizeof line, " lid-skipped=", snapshot->lid_skipped);
     if (!sheng_touch_diag_line(out, &total, cap, line, at)) return total;
 
     at = sheng_touch_diag_field(line, 0, sizeof line, "touch doze requests=", doze[0]);
