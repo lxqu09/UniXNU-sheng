@@ -17,7 +17,10 @@
 // cover is neither closed over the screen (lid) nor folded behind the tablet (tablet mode); otherwise keys and fingers are released, the
 // touchpad and LEDs are turned off and the device reports Keyboard Power 0, so the system shows the on-screen keyboard. The cover's
 // controller is told to stay awake every 12 s while attached. Every transfer is driven by the engine interrupt; the thread sleeps
-// between events. Authentication requests of the cover are counted and left unanswered.
+// between events. The cover's authentication requests are answered (Wn8030.h): this thread writes the 0x31 and 0x32 commands, asks
+// the devauth service (ShengDevauthProbe.cpp, macOS builds) for the token without waiting and writes 0x33 once the devauth thread
+// has handed it over. With keyboard-auth=0 or no service ready, the requests are counted and left unanswered. The log never shows
+// the cover's uid, its challenge or a token.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -56,6 +59,12 @@ extern "C" void sheng_battery_keyboard_attached(int) __attribute__((weak_import)
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" int armcpu_spi_share(uint32_t, void (*)(void *), void *) __attribute__((weak_import));
 extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
+// ShengDevauthProbe.cpp, in macOS builds only: the token service. submit takes one request without waiting; done runs on its thread.
+extern "C" bool sheng_devauth_ready(void) __attribute__((weak_import));
+extern "C" bool sheng_devauth_submit(uint32_t gen, const uint8_t uid[16], const uint8_t challenge[16],
+                                     void (*done)(void *ctx, uint32_t gen, int status, const uint8_t token[16]), void *ctx)
+    __attribute__((weak_import));
+extern "C" volatile uint32_t native_devauth_stats[16] __attribute__((weak_import));   // [1]: the service's last failed step
 // The controller's RAM image, generated at build time from .cache/firmware/nanosic/MCU_Upgrade.bin.
 extern "C" const uint8_t native_keyboard_firmware[];
 extern "C" const uint32_t native_keyboard_firmware_size;
@@ -74,6 +83,10 @@ extern "C" {volatile uint32_t native_keyboard_lid_closed;}
 extern "C" {volatile int32_t native_keyboard_accel[4];}
 // The range of the controller's own touchpad coordinates over every touching contact: X min, X max, Y min, Y max (-1 before the first).
 extern "C" {volatile int32_t native_keyboard_touch_range[4] = {-1, -1, -1, -1};}
+// The cover's authentication (struct wn8030_auth): [0] requests (0x24), [1] requests left unanswered (keyboard-auth=0 or no token
+// service ready), [2] rounds started, [3] tokens sent, [4] rounds timed out, [5] stale tokens (for a round that had ended), then the
+// gen of the last authentication and its ms from the request to the token sent.
+extern "C" {volatile uint32_t native_keyboard_auth[8];}
 
 namespace {
 // The log lines below pass their formats as literals: XNU keeps a kernel message in the unified log only when its format lies in
@@ -115,6 +128,11 @@ uint64_t deadlineMs(uint32_t ms) {uint64_t d; clock_interval_to_deadline(ms, kMi
 void stage(int step) {native_keyboard_stats[0] = step;}
 bool fail(int step, int32_t detail) {native_keyboard_stats[1] = detail; native_keyboard_stats[0] = -step; return false;}
 void bump(unsigned index, int32_t by = 1) {native_keyboard_stats[index] = native_keyboard_stats[index] + by;}
+// Zeroes through a volatile pointer, so the compiler keeps it (copies of the cover's uid, its challenge and a token).
+void wipe(void *p, size_t n) {
+    volatile uint8_t *v = static_cast<volatile uint8_t *>(p);
+    while (n--) *v++ = 0;
+}
 
 struct Keyboard {
     Region gccLow, gcc1e, gcc23, gccVote, se;
@@ -139,6 +157,16 @@ struct Keyboard {
     uint8_t command[1 + WN8030_DATA_COMMAND_BYTES];
     kb_trace trace;               // the last frames, for the attach and detach log lines (KeyboardTrace.h)
     uint32_t reloads;             // controller reloads started by the service
+    // Authentication: the round (this thread's only), keyboard-auth, when the round's request came, the last authentication.
+    wn8030_auth auth;
+    bool authEnabled;
+    uint32_t authStart, authGen, authMs;
+    // The token mailbox, written by the devauth thread (tokenDone) and read by this one (takeToken).
+    volatile uint32_t tokenGen;
+    volatile int tokenStatus;
+    uint8_t tokenBytes[WN8030_AUTH_BYTES];
+    volatile uint32_t tokenSeq;
+    uint32_t tokenSeen;
 };
 Keyboard *gKb;
 volatile uint32_t gWake;      // the thread's event
@@ -479,6 +507,7 @@ void attachCover() {
 void detachCover() {
     Keyboard *kb = gKb;
     kb->service.statePending = false;
+    wn8030_auth_reset(&kb->auth);     // a token still owed to the round is dropped when it comes
     if (sheng_battery_keyboard_attached) sheng_battery_keyboard_attached(0);
     if (IOService *hid = kb->hid) {
         kb->hid = nullptr;
@@ -488,9 +517,11 @@ void detachCover() {
     native_keyboard_stats[8] = native_keyboard_stats[8] & ~0xff;
 }
 
-// The cover's link dropped while the cover stayed on (KeyboardLink.h): nothing stays pressed while its controller is away.
+// The cover's link dropped while the cover stayed on (KeyboardLink.h): nothing stays pressed while its controller is away, and the
+// authentication round ends (a token still owed to it is dropped).
 void interruptCover() {
     releaseInputs();
+    wn8030_auth_reset(&gKb->auth);
     native_keyboard_stats[8] = native_keyboard_stats[8] | 2;
 }
 
@@ -562,18 +593,116 @@ kb_trace_kind traceKind(int kind) {
 // One line per attach frame that changes the state, reports a state in between or announces a cover that is on already, and per
 // authentication frame: what the
 // controller sent, the frames before it and how long ago they came, and the controller's I2C health. Input and accelerometer frames up to the detach with no I2C failures:
-// the controller kept working and lost the cover. A quiet controller or I2C failures: the controller side.
-void logAttach(const char *what, uint32_t now) {
+// the controller kept working and lost the cover. A quiet controller or I2C failures: the controller side. Frame bytes from
+// `hidden` on print as 00: an authentication frame's uid or challenge.
+void logAttach(const char *what, uint32_t now, uint32_t hidden = WN8030_FRAME_BYTES) {
     Keyboard *kb = gKb;
     kb_trace_summary s;
     kb_trace_summarize(&kb->trace, now, &s);
-    const uint8_t *b = kb->frame;
+    uint8_t b[17];
+    for (uint32_t i = 0; i < sizeof b; ++i) b[i] = i < hidden ? kb->frame[i] : 0;
     const int32_t *k = const_cast<const int32_t *>(native_keyboard_stats);
     IOLog("sheng keyboard: cover %s; frame %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x; before it %s, ms since a frame %d, "
           "input %d, accelerometer %d; frames %d, controller interrupts %d, i2c failures %d, last i2c error 0x%x, auth %d, attaches %d, "
           "reloads %u, link interruptions %u\n", what, b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16],
           s.kinds, (int32_t)s.since_any, (int32_t)s.since_input, (int32_t)s.since_accel, k[6], k[5], k[11], k[13], k[15] & 0xffff,
           (k[8] >> 8) & 0xffff, kb->reloads, kb->link.interruptions);
+}
+
+// Authentication (Wn8030.h). A failed round logs its gen, a status and the devauth service's last failed step: the status is the
+// service's result (negative), kNoService when it took no request, or the command (0x31, 0x32, 0x33) whose write failed.
+constexpr int kNoService = -19;
+void authFailed(uint32_t gen, int status) {
+    IOLog("sheng keyboard: cover authentication failed (gen %u, status %d, step %u)\n", gen, status,
+          &native_devauth_stats ? native_devauth_stats[1] : 0u);
+}
+
+// The token service's answer, on the devauth thread: the token and status first, then the gen with release, then the sequence. A
+// reader that sees a gen sees the token written before it, or a newer answer's, which is for a newer gen.
+void tokenDone(void *, uint32_t gen, int status, const uint8_t token[WN8030_AUTH_BYTES]) {
+    Keyboard *kb = gKb;
+    if (token) memcpy(kb->tokenBytes, token, sizeof kb->tokenBytes);
+    else {bzero(kb->tokenBytes, sizeof kb->tokenBytes); if (!status) status = -22;}
+    kb->tokenStatus = status;
+    __atomic_store_n(&kb->tokenGen, gen, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&kb->tokenSeq, 1, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gWake);
+}
+
+// One authentication frame: the round's next command, or the token asked of the service (submit only queues it). A command that
+// cannot be written ends the round.
+void answerAuth(const Wn8030Frame &f, uint32_t now) {
+    Keyboard *kb = gKb;
+    const bool ready = kb->authEnabled && sheng_devauth_ready && sheng_devauth_ready();
+    const wn8030_auth_action action = wn8030_auth_frame(&kb->auth, &f, now, ready);
+    uint8_t out[1 + WN8030_COMMAND_BYTES];
+    uint32_t n = 0;
+    int command = 0;
+    switch (action) {
+    case Wn8030AuthSendInit: kb->authStart = now; n = wn8030_auth_init(out); command = WN8030_AUTH_INIT; break;
+    case Wn8030AuthSendS3t1: n = wn8030_auth_s3t1(out); command = WN8030_AUTH_S3T1; break;
+    case Wn8030AuthAskToken: {
+        const uint32_t gen = kb->auth.gen;
+        const bool asked = sheng_devauth_submit && sheng_devauth_submit(gen, kb->auth.uid, kb->auth.challenge, tokenDone, nullptr);
+        wipe(kb->auth.uid, sizeof kb->auth.uid);
+        wipe(kb->auth.challenge, sizeof kb->auth.challenge);
+        if (!asked) {
+            wn8030_auth_token(&kb->auth, gen, kNoService, nullptr, now);   // counted as failed; the round ends
+            authFailed(gen, kNoService);
+        }
+        return;
+    }
+    default: return;
+    }
+    if (n && writeBuffer(out, n)) return;
+    const uint32_t gen = kb->auth.gen;
+    wn8030_auth_reset(&kb->auth);
+    authFailed(gen, command);
+}
+
+// The newest answer of the token service, once per sequence. An answer overwritten before this thread read it was for an older gen
+// (each answer follows a later request) and counts as stale.
+void takeToken() {
+    Keyboard *kb = gKb;
+    const uint32_t seq = __atomic_load_n(&kb->tokenSeq, __ATOMIC_ACQUIRE);
+    if (seq == kb->tokenSeen) return;
+    kb->auth.stale += seq - kb->tokenSeen - 1;
+    kb->tokenSeen = seq;
+    const uint32_t gen = __atomic_load_n(&kb->tokenGen, __ATOMIC_ACQUIRE);
+    const int status = kb->tokenStatus;
+    uint8_t token[WN8030_AUTH_BYTES];
+    memcpy(token, kb->tokenBytes, sizeof token);
+    const uint32_t now = static_cast<uint32_t>(nowMs());
+    const uint32_t failed = kb->auth.failed;
+    const wn8030_auth_action action = wn8030_auth_token(&kb->auth, gen, status, token, now);
+    wipe(token, sizeof token);
+    if (action != Wn8030AuthSendToken) {
+        if (kb->auth.failed != failed) authFailed(gen, status);
+        return;
+    }
+    uint8_t out[1 + WN8030_COMMAND_BYTES];
+    const uint32_t n = wn8030_auth_s5t1(out, kb->auth.token);
+    const bool sent = n && writeBuffer(out, n);
+    wipe(out, sizeof out);
+    wipe(kb->auth.token, sizeof kb->auth.token);
+    if (!sent) {
+        wn8030_auth_reset(&kb->auth);
+        authFailed(gen, WN8030_AUTH_S5T1);
+        return;
+    }
+    wn8030_auth_sent_token(&kb->auth, now);
+    kb->service.statePending = kb->link.attached;   // the cover gets its backlight, LEDs and touchpad state again
+    kb->authGen = gen;
+    kb->authMs = now - kb->authStart;
+    // `auth` counts the authentication frames, as on the attach lines.
+    IOLog("sheng keyboard: cover authenticated (gen %u, ms %u, auth %d)\n", gen, kb->authMs, native_keyboard_stats[15] & 0xffff);
+}
+
+void publishAuth() {
+    const Keyboard *kb = gKb;
+    const wn8030_auth &a = kb->auth;
+    const uint32_t words[8] = {a.requests, a.unanswered, a.rounds, a.done, a.timeouts, a.stale, kb->authGen, kb->authMs};
+    for (unsigned i = 0; i < 8; ++i) native_keyboard_auth[i] = words[i];
 }
 
 bool handleFrame() {
@@ -590,9 +719,10 @@ bool handleFrame() {
         if (link != KbLinkNone) logAttach(kWhat[link], now);
         else if (f.attached < 0) logAttach("changing", now);
     } else if (kind == Wn8030AuthRequest || kind == Wn8030AuthInit || kind == Wn8030AuthChallenge) {
-        // These get no answer (see the top of this file). The line shows what the cover asked and how long ago its input came, so that
-        // the log tells when a cover that stops sending input does so relative to its requests; `auth` counts the ones before this.
-        logAttach("asks for authentication", now);
+        // The line shows what the cover asked and how long ago its input came, so that the log tells when a cover that stops sending
+        // input does so relative to its requests; `auth` counts the ones before this. The uid and the challenge print as 00.
+        const uint8_t *secret = f.uid ? f.uid : f.challenge;
+        logAttach("asks for authentication", now, secret ? static_cast<uint32_t>(secret - kb->frame) : WN8030_FRAME_BYTES);
     }
     kb_trace_push(&kb->trace, now, traceKind(kind));
     switch (kind) {
@@ -631,6 +761,7 @@ bool handleFrame() {
         break;
     case Wn8030AuthRequest: case Wn8030AuthInit: case Wn8030AuthChallenge:
         bump(15);
+        answerAuth(f, now);
         break;
     case Wn8030Invalid: break;
     default: bump(15, 0x10000); break;
@@ -721,7 +852,10 @@ void serve() {
             kb->caps = __atomic_load_n(&kb->capsWanted, __ATOMIC_ACQUIRE) != 0;
             kb->service.statePending = kb->link.attached;
         }
+        takeToken();
         kb->service.step(io);
+        wn8030_auth_tick(&kb->auth, static_cast<uint32_t>(nowMs()));   // the hall poll wakes this loop at least once a second
+        publishAuth();
         const uint64_t next = kb->service.deadline(nowMs(), io.irqs());
         const uint64_t hallDeadline = kb->hallPending ? kb->hallDue : kb->hallPoll;
         const uint64_t due = next < hallDeadline ? next : hallDeadline;
@@ -729,7 +863,8 @@ void serve() {
         assert_wait_deadline((event_t)&gWake, THREAD_UNINT, deadlineMs(due > current ? (uint32_t)(due - current) : 1));
         if (kb->service.deadline(nowMs(), io.irqs()) <= nowMs() ||
             kb->hallSeen != __atomic_load_n(&kb->hallIrqs, __ATOMIC_ACQUIRE) ||
-            kb->capsSeen != __atomic_load_n(&kb->capsRequests, __ATOMIC_ACQUIRE))
+            kb->capsSeen != __atomic_load_n(&kb->capsRequests, __ATOMIC_ACQUIRE) ||
+            kb->tokenSeen != __atomic_load_n(&kb->tokenSeq, __ATOMIC_ACQUIRE))
             clear_wait(current_thread(), THREAD_AWAKENED);
         else thread_block(THREAD_CONTINUE_NULL);
     }
@@ -776,6 +911,9 @@ extern "C" void sheng_keyboard_probe(void) {
     uint32_t lone = 0;
     if (PE_parse_boot_argn("keyboard-lone", &lone, sizeof lone)) wn8030_keep_lone_contact = lone == 1;
     PE_parse_boot_argn("keyboard-backlight", &backlight, sizeof backlight);
+    unsigned auth = 1;   // keyboard-auth=0: authentication requests stay unanswered (the devauth service does not start either)
+    PE_parse_boot_argn("keyboard-auth", &auth, sizeof auth);
+    kb->authEnabled = auth != 0;
     kb->khz = khz == 100 || khz == 400 ? khz : 1000;
     kb->backlight = static_cast<uint8_t>(backlight > WN8030_BACKLIGHT_MAX ? WN8030_BACKLIGHT_MAX : backlight);
     gKb = kb;
