@@ -199,6 +199,18 @@ static void answer_callback(struct qtee_session *s, struct qtee_callback *cb)
     wr32(s->out, (uint32_t)callback_result(r));
 }
 
+/* The record of the callback in s->out once its answer is written (QcomTeeMsg.h). */
+static void record_callback(const struct qtee_session *s, struct qtee_callback_record *r)
+{
+    const uint8_t *out = s->out;
+    uint32_t counts;
+    *r = (struct qtee_callback_record){rd32(out + 4), rd32(out + 8), rd32(out + 12), 0, 0, (int32_t)rd32(out)};
+    if (callback_args(out, s->out_size, &counts) < 0) return;
+    unsigned io_at = count_of(counts, QteeIB) + count_of(counts, QteeOB), oo_at = io_at + count_of(counts, QteeIO);
+    if (count_of(counts, QteeIO)) r->io = rd32(out + CALLBACK_HDR + 8u * io_at);
+    if (count_of(counts, QteeOO)) r->oo = rd32(out + CALLBACK_HDR + 8u * oo_at);
+}
+
 int qtee_invoke(struct qtee_session *s, uint32_t cxt, uint32_t op, struct qtee_arg *args, unsigned n, int32_t *result)
 {
     struct qtee_callback cb;
@@ -219,6 +231,7 @@ int qtee_invoke(struct qtee_session *s, uint32_t cxt, uint32_t op, struct qtee_a
         ++s->callbacks;
         s->releases += qtee_drain_async(s->out, s->out_size, 1);
         answer_callback(s, &cb);
+        if (s->callbacks <= QTEE_CALLBACK_LOG) record_callback(s, &s->log[s->callbacks - 1]);
     }
     s->releases += qtee_drain_async(s->out, s->out_size, 0);
     *result = (int32_t)res;

@@ -225,7 +225,21 @@ int rpmbTransfer(void *, int toDevice, void *buf, uint32_t frames) {
 }
 void sleepMs(void *, uint32_t ms) {IOSleep(ms < kMaxSleepMs ? ms : kMaxSleepMs);}
 
+// The session's first callbacks (QcomTeeMsg.h qtee_callback_record) that are not printed yet, one line each, in order: what QTEE
+// called back and what went back, to tell a refused callback from a refusal of QTEE's own. On this thread only.
+unsigned gCallbacksLogged;
+void logCallbacks() {
+    const qtee_session &q = gDevauth.qtee;
+    const unsigned have = q.callbacks < QTEE_CALLBACK_LOG ? q.callbacks : QTEE_CALLBACK_LOG;
+    for (; gCallbacksLogged < have; ++gCallbacksLogged) {
+        const qtee_callback_record &r = q.log[gCallbacksLogged];
+        IOLog("sheng devauth: callback %u: cxt %x op %x counts %x io %x oo %x answer %d\n", gCallbacksLogged + 1, r.cxt, r.op, r.counts,
+              r.io, r.oo, r.answer);
+    }
+}
+// After each session step: the counters into native_devauth_stats, the new callback records into the log.
 void publish() {
+    logCallbacks();
     const sheng_devauth &d = gDevauth;
     native_devauth_stats[4] = d.tokens;
     native_devauth_stats[5] = d.token_failures;
@@ -340,6 +354,7 @@ bool openSession() {
     d.rpmb = gRpmb.va, d.rpmb_size = gRpmb.size, d.rpmb_pa = gRpmb.pa;   // the whole page-aligned 24 KiB
     d.sleep_ms = sleepMs;
     sheng_devauth_init(&d);
+    IOLog("sheng devauth: listener memory at %llx, %u bytes\n", static_cast<unsigned long long>(d.rpmb_pa), d.rpmb_size);
     const int rc = sheng_devauth_open(&d);
     publish();
     if (rc) {

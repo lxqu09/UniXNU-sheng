@@ -646,6 +646,12 @@ static void map_region_gives_the_listener_memory(void)
     CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == 0);
     CHECK(fq.map_result == 0 && fq.map_size == 20 && fq.map_io == SHENG_DEVAUTH_RPMB_MEM && fq.map_oo == SHENG_DEVAUTH_RPMB_MAP);
     CHECK(memcmp(fq.map, mapping_want, sizeof mapping_want) == 0);
+    /* The session's callback records: MAP_REGION first, then the listener request, SLEEP and the three refused or answered calls. */
+    const struct qtee_callback_record *r = dv.qtee.log;
+    CHECK(r[0].cxt == SHENG_DEVAUTH_PRIMORDIAL && r[0].op == 0 && r[0].counts == 0x1110 && r[0].io == SHENG_DEVAUTH_RPMB_MEM);
+    CHECK(r[0].oo == SHENG_DEVAUTH_RPMB_MAP && r[0].answer == 0);
+    CHECK(r[1].cxt == SHENG_DEVAUTH_RPMB_CBO && r[1].oo == QTEE_OBJ_NULL && r[1].answer == 0);
+    CHECK(r[3].cxt == 0x80000007u && r[3].answer == QTEE_ERR_UNAVAIL && r[5].op == QTEE_OP_RELEASE && r[5].answer == 0);
 }
 
 static void out_of_order_calls_are_refused(void)

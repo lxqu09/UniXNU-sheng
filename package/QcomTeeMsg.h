@@ -47,6 +47,12 @@ int qtee_finish_callback(uint8_t *out, uint32_t out_size, const struct qtee_call
  * how many object releases it read. A callback message that leaves no tail inside out is not touched. */
 unsigned qtee_drain_async(uint8_t *out, uint32_t out_size, int answering_callback);
 
+/* A callback as QTEE sent it and what went back, for diagnostics: the cxt, op and counts words as they came (transport bits kept), the
+ * id in the first IO slot and in the first OO slot after the answer (0 when the message has none, or its argument table runs past the
+ * outbound buffer), and the result word written back. */
+#define QTEE_CALLBACK_LOG 8u
+struct qtee_callback_record {uint32_t cxt, op, counts, io, oo; int32_t answer;};
+
 /* The transport and the local objects, injected so the loop runs on the host. smc: 0 = INVOKE, 1 = CB_RSP; returns 0 and the
  * response type and result, or a negative SCM error. dispatch: a callback on a local object; returns the result to send back. */
 struct qtee_session {
@@ -55,6 +61,7 @@ struct qtee_session {
     int (*smc)(void *ctx, int callback_response, uint64_t *type, int64_t *result);
     int32_t (*dispatch)(void *ctx, struct qtee_callback *cb);
     uint32_t invokes, callbacks, releases;   /* counters; releases counts async releases and RELEASE callbacks */
+    struct qtee_callback_record log[QTEE_CALLBACK_LOG];   /* the session's first callbacks, in order (callbacks says how many) */
 };
 /* Invokes cxt.op and answers every callback until QTEE returns; *result is QTEE's result (0 success). Returns 0 or the SCM error.
  * Callbacks on objects without QTEE_OBJ_LOCAL or with bad args are refused as -22, which goes back as QTEE_ERR_UNAVAIL; RELEASE and
