@@ -276,16 +276,18 @@ static struct {
     _Alignas(8) uint8_t out[1024];
     unsigned invokes;                         /* INVOKEs seen; the 1-based number of an invoke is the step it stands for */
     uint32_t log[16][3];                      /* cxt, op, counts of each invoke */
-    int callbacks;                            /* run the callback script during the loader invoke */
+    int callbacks;                            /* run the callback scripts during the loader and token invokes */
     unsigned phase;                           /* callback in flight, 0 none */
     unsigned fail_at, scm_fail_at, null_oo_at; /* invoke whose result is fail_result / whose smc fails / whose OO is NULL */
     int32_t fail_result;
     int scm_err;
     uint32_t ta_status;                       /* le32 at rsp_out[0..3] */
+    uint32_t rsp_size;                        /* rsp_out bytes the token invoke reports, 0 for all 128 */
     uint8_t map[20];
     uint32_t map_size, map_io, map_oo;
     int32_t map_result;
-    int listener_checked, sleep_checked, refused_checked;
+    int listener_checked, sleep_checked, refused_checked, mem_refused_checked, release_checked;
+    unsigned token_reads;                     /* RPMB reads served during token invokes */
     uint32_t sleeps[8];
     unsigned nsleeps;
 } fq;
@@ -366,7 +368,7 @@ static void expect_invoke(const struct msg *m)
         memset(rsp, 0xee, sizeof rsp);
         put32(rsp, 0, fq.ta_status), put32(rsp, 4, 0x2020);
         memcpy(rsp + 8, token0, 16);
-        set_ob(m, 1, rsp, 128);
+        set_ob(m, 1, rsp, fq.rsp_size ? fq.rsp_size : 128);
         break;
     }
 }
@@ -378,7 +380,8 @@ static void callback_header(uint32_t cxt, uint32_t op, uint32_t counts)
 }
 
 /* The callback script of the loader invoke: MAP_REGION; an RPMB INIT request with an async release behind it; SLEEP; an object
- * nobody hosts. Each answer is checked as QTEE would read it, then the next callback goes out. */
+ * nobody hosts; an op on the listener memory; RELEASE of the listener memory. Each answer is checked as QTEE would read it, then the
+ * next callback goes out. */
 static int callback_script(int answer)
 {
     uint8_t *o = fq.out;
@@ -421,12 +424,49 @@ static int callback_script(int answer)
         callback_header(0x80000007u, 0, 0);
         fq.phase = 4;
         return 1;
-    default:
+    case 4:
         CHECK(get32(o, 0) == (uint32_t)QTEE_ERR_UNAVAIL);
         fq.refused_checked = 1;
+        callback_header(SHENG_DEVAUTH_RPMB_MEM, 7, 0);
+        fq.phase = 5;
+        return 1;
+    case 5:
+        CHECK(get32(o, 0) == (uint32_t)QTEE_ERR_UNAVAIL);   /* the memory object serves no op */
+        fq.mem_refused_checked = 1;
+        callback_header(SHENG_DEVAUTH_RPMB_MEM, QTEE_OP_RELEASE, 0);
+        fq.phase = 6;
+        return 1;
+    default:
+        CHECK(get32(o, 0) == 0);                            /* RELEASE is answered */
+        fq.release_checked = 1;
         fq.phase = 0;
         return 0;
     }
+}
+
+/* The callback script of a token invoke, where the application reads RPMB: one listener request for a one-sector READ. */
+static int token_script(int answer)
+{
+    uint8_t *o = fq.out;
+    if (!answer) {
+        callback_header(SHENG_DEVAUTH_RPMB_CBO, 0, 0x4020);
+        put32(o, 16, 64), put32(o, 20, 16), put32(o, 24, 80), put32(o, 28, 4);
+        for (unsigned i = 0; i < 4; ++i) put32(o, 32 + 8 * i, 0xdeadbeefu);
+        memset(rpmb_mem, 0, 2048);
+        read_req(rpmb_mem, 1, 1024, 2);
+        rpmb_mem[1024] = 0x5a;   /* the request frame */
+        fq.phase = 10;
+        return 1;
+    }
+    CHECK(get32(o, 0) == 0 && get32(o, 20) == 0 && get32(o, 28) == 4 && get32(o, 80) == 0);
+    for (unsigned i = 0; i < 4; ++i) CHECK(get32(o, 32 + 8 * i) == QTEE_OBJ_NULL);
+    CHECK(rpmb_dev.n >= 2 && rpmb_dev.log[rpmb_dev.n - 2].to_device == 1 && rpmb_dev.log[rpmb_dev.n - 2].first == 0x5a);
+    CHECK(rpmb_dev.log[rpmb_dev.n - 1].to_device == 0 && rpmb_dev.log[rpmb_dev.n - 1].frames == 1);
+    CHECK(get32(rpmb_mem, 0) == 0x102 && get32(rpmb_mem, 4) == 0 && get32(rpmb_mem, 8) == 512 && get32(rpmb_mem, 12) == 20);
+    CHECK(rpmb_mem[20] == (uint8_t)(rpmb_dev.next_in - 1));
+    ++fq.token_reads;
+    fq.phase = 0;
+    return 0;
 }
 
 static int fq_smc(void *ctx, int cb_rsp, uint64_t *type, int64_t *result)
@@ -441,9 +481,10 @@ static int fq_smc(void *ctx, int cb_rsp, uint64_t *type, int64_t *result)
         expect_invoke(&m);
         if (fq.invokes == fq.scm_fail_at) return fq.scm_err;
         if (fq.invokes == 5 && fq.callbacks && callback_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
+        if (fq.invokes >= 6 && fq.callbacks && token_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
     } else {
         CHECK(fq.phase != 0);
-        if (callback_script(1)) {*type = QTEE_RESULT_CALLBACK; return 0;}
+        if (fq.phase >= 10 ? token_script(1) : callback_script(1)) {*type = QTEE_RESULT_CALLBACK; return 0;}
     }
     if (fq.invokes == fq.fail_at) *result = fq.fail_result;
     return 0;
@@ -501,16 +542,19 @@ static void open_load_and_one_token(void)
     CHECK(dv.client_env == CLIENT_ENV && dv.register_obj == REGISTER && fq.invokes == 3);
     CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) == 0 && dv.stage == DevauthLoaded);
     CHECK(dv.loader == LOADER && dv.app == APP && fq.invokes == 5);
-    CHECK(fq.listener_checked && fq.sleep_checked && fq.refused_checked && fq.phase == 0);
-    CHECK(dv.qtee.callbacks == 4 && dv.qtee.releases == 1);
+    CHECK(fq.listener_checked && fq.sleep_checked && fq.refused_checked && fq.mem_refused_checked && fq.release_checked);
+    CHECK(fq.phase == 0 && dv.qtee.callbacks == 6 && dv.qtee.releases == 2);
     CHECK(dv.rpmb_stats.inits == 1 && dv.rpmb_stats.errors == 0 && dv.rpmb_stats.last_cmd == 0x101);
     memset(tok, 0, sizeof tok);
     CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0);
     CHECK(dv.tokens == 1 && dv.token_failures == 0 && dv.stage == DevauthLoaded && dv.failed_step == 0);
-    /* The uid's text is not left behind in the inbound buffer. */
+    CHECK(fq.token_reads == 1 && dv.rpmb_stats.reads == 1 && dv.rpmb_stats.errors == 0 && dv.qtee.callbacks == 7);
+    /* The uid's text is not left behind in the inbound buffer, RPMB traffic during the invoke or not. */
     CHECK(!contains(fq.in, sizeof fq.in, "000102030405060708090A0B0C0D0E0F", 32));
     memset(tok, 0, sizeof tok);
     CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0 && dv.tokens == 2);
+    CHECK(fq.token_reads == 2 && dv.rpmb_stats.reads == 2 && fq.phase == 0);
+    CHECK(!contains(fq.in, sizeof fq.in, "000102030405060708090A0B0C0D0E0F", 32));
     CHECK(fq.invokes == 7 && dv.qtee.invokes == 7);
     for (unsigned i = 0; i < 7; ++i) CHECK(memcmp(fq.log[i], seq[i], sizeof seq[i]) == 0);
 }
@@ -543,6 +587,23 @@ static void a_failing_step_is_recorded(void)
     CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) != 0);
     CHECK(dv.failed_step == 5 && dv.last_result == 5 && dv.last_scm == 0 && dv.stage == DevauthFailed);
     CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -22 && fq.invokes == 5);
+}
+
+static void a_short_token_response_is_refused(void)
+{
+    uint8_t tok[16];
+    session(0);
+    CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == 0);
+    fq.rsp_size = 23;   /* the token's last byte is missing */
+    memset(tok, 0xaa, sizeof tok);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -5 && all_zero(tok, sizeof tok));
+    CHECK(dv.token_failures == 1 && dv.tokens == 0 && dv.failed_step == 6 && dv.last_result == 0 && dv.last_scm == 0);
+    CHECK(dv.stage == DevauthLoaded);
+    fq.rsp_size = 24;
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0 && dv.tokens == 1);
+    fq.rsp_size = 4, fq.ta_status = 0x12345678u;   /* a short refusal: the status is not read either */
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -5 && dv.token_failures == 2 && dv.last_result == 0);
+    CHECK(fq.invokes == 8);
 }
 
 static int run_all(void)
@@ -596,7 +657,11 @@ static void out_of_order_calls_are_refused(void)
     CHECK(sheng_devauth_open(&dv) == -22);
     dv.rpmb = rpmb_mem, dv.rpmb_size = SHENG_RPMB_BUF_LEN - 1;
     CHECK(sheng_devauth_open(&dv) == -22);
-    dv.rpmb_size = sizeof rpmb_mem;
+    dv.rpmb_size = 20480 + 8;                                       /* big enough, not page-aligned */
+    CHECK(sheng_devauth_open(&dv) == -22);
+    dv.rpmb_size = sizeof rpmb_mem, dv.rpmb_pa = RPMB_PA + 0x800;
+    CHECK(sheng_devauth_open(&dv) == -22);
+    dv.rpmb_pa = RPMB_PA;
     CHECK(fq.invokes == 0 && dv.stage == DevauthNone && dv.failed_step == 0);
     CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_open(&dv) == -22 && fq.invokes == 3);
     CHECK(sheng_devauth_load(&dv, NULL, 10) == -22 && sheng_devauth_load(&dv, elf0, 0) == -22);
@@ -604,7 +669,8 @@ static void out_of_order_calls_are_refused(void)
     CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == -22 && fq.invokes == 5);
     CHECK(sheng_devauth_token(&dv, NULL, challenge0, tok) == -22 && sheng_devauth_token(&dv, uid0, NULL, tok) == -22);
     CHECK(sheng_devauth_token(&dv, uid0, challenge0, NULL) == -22 && fq.invokes == 5 && dv.failed_step == 0);
-    /* init starts a new session and keeps what the caller set up. */
+    /* init clears the session and keeps what the caller set up. It releases nothing in QTEE: the fake accepts a second
+     * registration, a real QTEE needs to be fresh. */
     sheng_devauth_init(&dv);
     CHECK(dv.stage == DevauthNone && dv.app == 0 && dv.tokens == 0 && dv.rpmb == rpmb_mem && dv.qtee.smc == fq_smc);
     fq.invokes = 0;
@@ -649,11 +715,11 @@ static void local_objects(void)
     CHECK(dispatch(&dv, &cb) == -22);
     cb.op = 3, cb.n = 0;
     CHECK(dispatch(&dv, &cb) == -22);
-    /* the listener memory takes any op */
+    /* the listener memory serves no op (RELEASE and RETAIN never reach dispatch): refused, QTEE sees UNAVAIL */
     cb.cxt = SHENG_DEVAUTH_RPMB_MEM, cb.op = 0;
-    CHECK(dispatch(&dv, &cb) == 0);
+    CHECK(dispatch(&dv, &cb) == -22);
     cb.op = 7;
-    CHECK(dispatch(&dv, &cb) == 0);
+    CHECK(dispatch(&dv, &cb) == -22);
     /* the listener: wait, request, unknown op */
     cb.cxt = SHENG_DEVAUTH_RPMB_CBO, cb.op = 1;
     CHECK(dispatch(&dv, &cb) == 0);
@@ -704,6 +770,7 @@ int main(void)
     open_load_and_one_token();
     fs_listener_missing_is_fine();
     a_failing_step_is_recorded();
+    a_short_token_response_is_refused();
     every_step_records_its_failure();
     map_region_gives_the_listener_memory();
     out_of_order_calls_are_refused();

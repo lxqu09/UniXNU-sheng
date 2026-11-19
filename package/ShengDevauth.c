@@ -19,8 +19,11 @@ static uint32_t le32(const uint8_t *p) {return (uint32_t)p[0] | (uint32_t)p[1] <
 static void put_le(uint8_t *p, uint64_t v, unsigned n) {for (unsigned i = 0; i < n; ++i) p[i] = (uint8_t)(v >> (8 * i));}
 
 /* The loader's and the 0x2020 command's buffers: file scope, the kernel thread's stack is small. */
-static uint8_t request[REQ_LEN], zero_rsp[REQ_LEN], request_out[REQ_LEN], response_out[REQ_LEN], dist_name[DIST_NAME];
-static uint8_t app_name[8] = "devauth";   /* 8 bytes with the NUL: the loader is given the size of a pointer */
+static uint8_t request[REQ_LEN], request_out[REQ_LEN], response_out[REQ_LEN], dist_name[DIST_NAME];
+static const uint8_t zero_rsp[REQ_LEN];
+static const uint8_t app_name[8] = "devauth";   /* 8 bytes with the NUL: the loader is given the size of a pointer */
+#define TOKEN_END 24u   /* rsp_out holds the status at [0..3] and the token at [8..23] */
+#define PAGE_MASK 0xfffu
 
 /* MAP_REGION (OB mapping info, IO memory object, OO mapping object), YIELD, SLEEP (IB u32 ms). */
 static int32_t primordial(struct sheng_devauth *d, struct qtee_callback *cb)
@@ -75,8 +78,9 @@ static int32_t devauth_dispatch(void *ctx, struct qtee_callback *cb)
     switch (cb->cxt) {
     case SHENG_DEVAUTH_PRIMORDIAL: return primordial(d, cb);
     case SHENG_DEVAUTH_RPMB_CBO: return listener(d, cb);
-    case SHENG_DEVAUTH_RPMB_MEM: return 0;
-    default: return -22;   /* an object this side does not host: refused, QTEE sees UNAVAIL */
+    /* The listener memory takes only RELEASE and RETAIN, which qtee_invoke answers before dispatch; any other op on it is refused,
+     * as Linux refuses it. So is any op on an object this side does not host. QTEE sees UNAVAIL. */
+    default: return -22;
     }
 }
 
@@ -120,7 +124,7 @@ static int open_service(struct sheng_devauth *d, uint8_t which, uint32_t id, uin
 int sheng_devauth_open(struct sheng_devauth *d)
 {
     if (!d || d->qtee.dispatch != devauth_dispatch || d->qtee.ctx != d || d->stage != DevauthNone || !d->rpmb ||
-        d->rpmb_size < SHENG_RPMB_BUF_LEN) return -22;
+        d->rpmb_size < SHENG_RPMB_BUF_LEN || ((d->rpmb_pa | d->rpmb_size) & PAGE_MASK)) return -22;
     /* A NULL credential gets the kernel's privileged client env. */
     struct qtee_arg env[2] = {{QteeIO, NULL, 0, QTEE_OBJ_NULL}, {QteeOO, NULL, 0, 0}};
     if (step(d, StepClientEnv, QTEE_OBJ_ROOT, RootClientEnv, env, 2, &d->client_env)) return -5;
@@ -140,7 +144,7 @@ int sheng_devauth_load(struct sheng_devauth *d, const uint8_t *elf, uint32_t siz
     if (open_service(d, StepLoader, SHENG_DEVAUTH_CLIENT_APP_LOADER, &d->loader)) return -5;
     memset(dist_name, 0, sizeof dist_name);
     /* loadFromBuffer(in elf, in name, out dist_name) → app controller; qtee_build_invoke copies elf, never writes it. */
-    struct qtee_arg a[4] = {{QteeIB, (void *)(uintptr_t)elf, size, 0}, {QteeIB, app_name, sizeof app_name, 0},
+    struct qtee_arg a[4] = {{QteeIB, (void *)(uintptr_t)elf, size, 0}, {QteeIB, (void *)(uintptr_t)app_name, sizeof app_name, 0},
                             {QteeOB, dist_name, sizeof dist_name, 0}, {QteeOO, NULL, 0, 0}};
     if (step(d, StepLoad, d->loader, LoaderLoadFromBuffer, a, 4, &d->app)) return -5;
     d->stage = DevauthLoaded;
@@ -171,21 +175,26 @@ int sheng_devauth_token(struct sheng_devauth *d, const uint8_t uid[16], const ui
     put_le(is64, 1, 4);
     /* sendRequest(in req, in rsp, in embeddedBufOffsets, in is64, out req, out rsp, 4 NULL memory objects) */
     struct qtee_arg a[10] = {
-        {QteeIB, request, REQ_LEN, 0}, {QteeIB, zero_rsp, REQ_LEN, 0}, {QteeIB, NULL, 0, 0}, {QteeIB, is64, 4, 0},
+        {QteeIB, request, REQ_LEN, 0}, {QteeIB, (void *)(uintptr_t)zero_rsp, REQ_LEN, 0},
+        {QteeIB, NULL, 0, 0}, {QteeIB, is64, 4, 0},
         {QteeOB, request_out, REQ_LEN, 0}, {QteeOB, response_out, REQ_LEN, 0},
-        {QteeIO, NULL, 0, QTEE_OBJ_NULL}, {QteeIO, NULL, 0, QTEE_OBJ_NULL}, {QteeIO, NULL, 0, QTEE_OBJ_NULL}, {QteeIO, NULL, 0, QTEE_OBJ_NULL},
+        {QteeIO, NULL, 0, QTEE_OBJ_NULL}, {QteeIO, NULL, 0, QTEE_OBJ_NULL},
+        {QteeIO, NULL, 0, QTEE_OBJ_NULL}, {QteeIO, NULL, 0, QTEE_OBJ_NULL},
     };
     err = qtee_invoke(&d->qtee, d->app, AppSendRequest, a, 10, &result);
-    uint32_t status = le32(response_out);
-    ok = !err && !result && (status == 0 || status == SHENG_DEVAUTH_FS_UNAVAILABLE);
+    /* a[5].size is what QTEE reported for rsp_out (qtee_read_invoke sets it after a 0 result). */
+    int whole = !err && !result && a[5].size >= TOKEN_END;
+    uint32_t status = whole ? le32(response_out) : 0;
+    ok = whole && (status == 0 || status == SHENG_DEVAUTH_FS_UNAVAILABLE);
     if (ok) {
         memcpy(token, response_out + 8, 16);
         ++d->tokens;
     } else {
         memset(token, 0, 16);
         ++d->token_failures;
-        /* An SMC that failed leaves QTEE in an unknown state; a refused challenge leaves the application loaded. */
-        fail(d, StepToken, err || result ? result : (int32_t)status, err, err != 0);
+        /* An SMC that failed leaves QTEE in an unknown state; a refused challenge or a short response leaves the application
+         * loaded. A short response is recorded with result and scm 0, a refused status as last_result. */
+        fail(d, StepToken, result ? result : (int32_t)status, err, err != 0);
     }
     memset(request, 0, sizeof request);
     memset(request_out, 0, sizeof request_out);

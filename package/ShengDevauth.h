@@ -3,8 +3,9 @@
  * the kernel's privileged client env (ROOT op 5 with a NULL credential), the RPMB listener (0x2000) registered with its shared memory,
  * the QSEECom-compatible app loader (service 122) loading devauth from a buffer, then the application's command 0x2020 once per
  * challenge. While QTEE runs it calls back into three local objects this session hosts: the primordial object (map the listener memory,
- * yield, sleep), the RPMB listener (serve a request with sheng_rpmb_dispatch) and the listener memory itself. Plain C shared by the
- * kernel and the host tests; the SMC, the shared memory and the storage belong to the caller. Not re-entrant: the 0x2020 buffers and
+ * yield, sleep), the RPMB listener (serve a request with sheng_rpmb_dispatch) and the listener memory, which takes only RELEASE and
+ * RETAIN (any other op on it is refused, as Linux refuses it). Plain C shared by the kernel and the host tests; the SMC, the shared
+ * memory and the storage belong to the caller. Not re-entrant: the 0x2020 buffers and
  * the RPMB dispatcher's cache are file-scope, so one session on one thread (the devauth thread). */
 #ifndef SHENG_DEVAUTH_H
 #define SHENG_DEVAUTH_H
@@ -35,19 +36,23 @@ struct sheng_devauth {
 
 /* Sets qtee.dispatch and qtee.ctx = d (so smc and sleep_ms are called with d) and clears the session state: objects, stage, the
  * failure record, rpmb_stats and the token counters. The caller's fields (qtee buffers and smc, storage, rpmb*, sleep_ms) stay, before
- * or after. sleep_ms may be NULL: YIELD and SLEEP then return at once. */
+ * or after. sleep_ms may be NULL: YIELD and SLEEP then return at once. It releases no QTEE object: the client env, the listener
+ * registration and the application of an earlier session stay in QTEE, so a second session needs a fresh QTEE (registering listener
+ * 0x2000 again would be refused). */
 void sheng_devauth_init(struct sheng_devauth *d);
 
 /* Each step below returns 0, -22 when called out of order (open needs DevauthNone, load DevauthListener, token DevauthLoaded) or with
- * bad arguments, which changes nothing, or -5 when QTEE refused: failed_step (1 client_env, 2 open listener service, 3 register, 4 open
- * loader, 5 load, 6 token), last_result (QTEE's result, or the application's status for 6) and last_scm (qtee_invoke's error) say how.
- * Success with a NULL object where one is due fails with result and scm 0. A failure moves the stage to DevauthFailed, except a token
- * that QTEE or the application refused: the application stays loaded and takes the next challenge. */
+ * bad arguments (open also needs rpmb, and rpmb_pa and rpmb_size page-aligned), which changes nothing, or -5 when QTEE refused:
+ * failed_step (1 client_env, 2 open listener service, 3 register, 4 open loader, 5 load, 6 token), last_result (QTEE's result, or the
+ * application's status for 6) and last_scm (qtee_invoke's error) say how.
+ * Success with a NULL object where one is due, or a token response shorter than 24 bytes, fails with result and scm 0. A failure moves
+ * the stage to DevauthFailed, except a token that QTEE or the application refused or answered short: the application stays loaded
+ * and takes the next challenge. */
 int sheng_devauth_open(struct sheng_devauth *d);                                   /* ROOT op 5 → client_env; listener registration */
 int sheng_devauth_load(struct sheng_devauth *d, const uint8_t *elf, uint32_t size); /* loader op 1 → app */
-/* token is rsp_out[8..23] when QTEE's result is 0 and the status le32(rsp_out[0..3]) is 0 or SHENG_DEVAUTH_FS_UNAVAILABLE (the
- * application found no file system listener to keep the uid in; the token is still good); otherwise zeroed. The uid goes only into
- * the request; the request buffers and qtee.in are wiped after the invoke. */
+/* token is rsp_out[8..23] when QTEE's result is 0, QTEE reports at least 24 bytes of rsp_out, and the status le32(rsp_out[0..3]) is 0
+ * or SHENG_DEVAUTH_FS_UNAVAILABLE (the application found no file system listener to keep the uid in; the token is still good);
+ * otherwise zeroed. The uid goes only into the request; the request buffers and qtee.in are wiped after the invoke. */
 int sheng_devauth_token(struct sheng_devauth *d, const uint8_t uid[16], const uint8_t challenge[16], uint8_t token[16]);
 /* exposed for the test: the 128-byte 0x2020 request */
 void sheng_devauth_request(const uint8_t uid[16], const uint8_t challenge[16], uint8_t req[128]);
