@@ -743,10 +743,13 @@ bool handleFrame() {
         if (link != KbLinkNone) logAttach(kWhat[link], now);
         else if (f.attached < 0) logAttach("changing", now);
     } else if (kind == Wn8030AuthRequest || kind == Wn8030AuthInit || kind == Wn8030AuthChallenge) {
-        // The line shows what the cover asked and how long ago its input came, so that the log tells when a cover that stops sending
-        // input does so relative to its requests; `auth` counts the ones before this. The uid and the challenge print as 00.
+        // The line shows what the cover sent (its request, its uid, its challenge) and how long ago its input came, so that the log
+        // tells when a cover that stops sending input does so relative to its requests; `auth` counts the frames before this. The uid
+        // and the challenge print as 00.
+        static const char *const kAuthWhat[] = {"asks for authentication", "sends its uid for authentication",
+                                                "sends its authentication challenge"};
         const uint8_t *secret = f.uid ? f.uid : f.challenge;
-        logAttach("asks for authentication", now, secret ? static_cast<uint32_t>(secret - kb->frame) : WN8030_FRAME_BYTES);
+        logAttach(kAuthWhat[kind - Wn8030AuthRequest], now, secret ? static_cast<uint32_t>(secret - kb->frame) : WN8030_FRAME_BYTES);
     }
     kb_trace_push(&kb->trace, now, traceKind(kind));
     switch (kind) {
