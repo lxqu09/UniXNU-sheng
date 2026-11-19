@@ -612,6 +612,101 @@ int main(int argc, char **argv)
               native_keyboard_census.palms[0] == before.palms[0] + 1);
 #undef CONTACT
     }
+    /* Authentication commands: the control layout with 0x4f as frame byte 2. */
+    {
+        static const uint8_t host_challenge[16] = {0x80, 0x3d, 0x84, 0x36, 0x29, 0x82, 0xde, 0x6a, 0x0e, 0x68, 0x1d, 0x3d, 0x6b, 0x32, 0xa5, 0xa6};
+        uint8_t c[1 + WN8030_COMMAND_BYTES], token[16];
+        for (unsigned i = 0; i < 16; ++i) token[i] = (uint8_t)(0xc0 + i);
+        const uint8_t head[] = {0x5c, 0x32, 0x00, 0x4f, 0x31, 0x80, 0x38};
+        CHECK(wn8030_auth_init(c) == 67 && memcmp(c, head, sizeof head) == 0 && c[7] == 0x31 && c[8] == 6 && memcmp(c + 9, "MIAUTH", 6) == 0 && c[15] == wn8030_sum8(c + 3, 12) && c[15] == 0x37);   /* the plan says 0x26, but the 12 bytes sum to 0x37 */
+        for (unsigned i = 16; i < 67; ++i) CHECK(c[i] == 0);
+        CHECK(wn8030_auth_s3t1(c) == 67 && memcmp(c, head, sizeof head) == 0 && c[7] == 0x32 && c[8] == 20 && c[9] == 0 && c[10] == 0 && c[11] == 0 && c[12] == 2 &&
+              memcmp(c + 13, host_challenge, 16) == 0 && c[29] == wn8030_sum8(c + 3, 26));
+        for (unsigned i = 30; i < 67; ++i) CHECK(c[i] == 0);
+        CHECK(wn8030_auth_s5t1(c, token) == 67 && memcmp(c, head, sizeof head) == 0 && c[7] == 0x33 && c[8] == 16 && memcmp(c + 9, token, 16) == 0 &&
+              c[25] == wn8030_sum8(c + 3, 22));
+        for (unsigned i = 26; i < 67; ++i) CHECK(c[i] == 0);
+    }
+    /* Authentication frames parse. */
+    {
+        uint8_t fr[WN8030_FRAME_BYTES] = {0};
+        Wn8030Frame pf;
+        fr[0] = 0x57; fr[2] = 0x10; fr[3] = 0x24; fr[5] = 0x38; fr[6] = 0x80; fr[7] = 0x24; fr[9] = 0x64;
+        CHECK(wn8030_parse(fr, &pf) == Wn8030AuthRequest && pf.auth_param == 0x64 && !pf.uid && !pf.challenge);
+        fr[7] = 0x31; for (unsigned i = 0; i < 16; ++i) fr[11 + i] = (uint8_t)i;
+        CHECK(wn8030_parse(fr, &pf) == Wn8030AuthInit && pf.uid == fr + 11 && pf.uid[15] == 15 && !pf.challenge);
+        fr[7] = 0x32; for (unsigned i = 0; i < 16; ++i) fr[25 + i] = (uint8_t)(0xa0 + i);
+        CHECK(wn8030_parse(fr, &pf) == Wn8030AuthChallenge && pf.challenge == fr + 25 && pf.challenge[0] == 0xa0 && pf.challenge[15] == 0xaf && !pf.uid);
+    }
+    /* The handshake. */
+    {
+        uint8_t uid[16], chal[16], tok[16];
+        Wn8030Frame req, init, ch;
+        for (unsigned i = 0; i < 16; ++i) {uid[i] = (uint8_t)i; chal[i] = (uint8_t)(0xa0 + i); tok[i] = (uint8_t)(0x50 + i);}
+        req = (Wn8030Frame){.kind = Wn8030AuthRequest, .auth_param = 0x64};
+        init = (Wn8030Frame){.kind = Wn8030AuthInit, .uid = uid};
+        ch = (Wn8030Frame){.kind = Wn8030AuthChallenge, .challenge = chal};
+        struct wn8030_auth a;
+        memset(&a, 0, sizeof a);
+        /* a full round */
+        CHECK(wn8030_auth_frame(&a, &req, 100, 1) == Wn8030AuthSendInit && a.stage == Wn8030AuthSentInit && a.requests == 1 && a.rounds == 1 && a.since_ms == 100);
+        CHECK(wn8030_auth_frame(&a, &init, 110, 1) == Wn8030AuthSendS3t1 && a.stage == Wn8030AuthSentChallenge && memcmp(a.uid, uid, 16) == 0);
+        CHECK(wn8030_auth_frame(&a, &ch, 120, 1) == Wn8030AuthAskToken && a.stage == Wn8030AuthWaitingToken && memcmp(a.challenge, chal, 16) == 0);
+        CHECK(wn8030_auth_token(&a, a.gen, 0, tok, 130) == Wn8030AuthSendToken && memcmp(a.token, tok, 16) == 0);
+        wn8030_auth_sent_token(&a, 140);
+        CHECK(a.stage == Wn8030AuthDone && a.done == 1);
+        /* an idle cover asks again */
+        CHECK(wn8030_auth_frame(&a, &req, 60000, 1) == Wn8030AuthSendInit && a.rounds == 2 && a.stage == Wn8030AuthSentInit && a.requests == 2);
+        /* a request restarts a round in any stage */
+        CHECK(wn8030_auth_frame(&a, &init, 60010, 1) == Wn8030AuthSendS3t1);
+        CHECK(wn8030_auth_frame(&a, &req, 60020, 1) == Wn8030AuthSendInit && a.rounds == 3 && a.stage == Wn8030AuthSentInit);
+        /* out of order frames are ignored */
+        wn8030_auth_reset(&a);
+        CHECK(a.stage == Wn8030AuthIdle && wn8030_auth_frame(&a, &init, 1, 1) == Wn8030AuthNothing && wn8030_auth_frame(&a, &ch, 1, 1) == Wn8030AuthNothing && a.stage == Wn8030AuthIdle);
+        CHECK(wn8030_auth_frame(&a, &req, 2, 1) == Wn8030AuthSendInit);
+        CHECK(wn8030_auth_frame(&a, &ch, 3, 1) == Wn8030AuthNothing && a.stage == Wn8030AuthSentInit);
+        CHECK(wn8030_auth_frame(&a, &init, 4, 1) == Wn8030AuthSendS3t1);
+        CHECK(wn8030_auth_frame(&a, &init, 5, 1) == Wn8030AuthNothing && a.stage == Wn8030AuthSentChallenge);
+        CHECK(wn8030_auth_frame(&a, &(Wn8030Frame){.kind = Wn8030Keyboard}, 6, 1) == Wn8030AuthNothing && a.stage == Wn8030AuthSentChallenge);
+        /* not ready: no answer, the next request completes */
+        memset(&a, 0, sizeof a);
+        CHECK(wn8030_auth_frame(&a, &req, 10, 0) == Wn8030AuthNothing && a.unanswered == 1 && a.requests == 1 && a.rounds == 0 && a.stage == Wn8030AuthIdle);
+        CHECK(wn8030_auth_frame(&a, &req, 20, 0) == Wn8030AuthNothing && a.unanswered == 2);
+        CHECK(wn8030_auth_frame(&a, &req, 30, 1) == Wn8030AuthSendInit && a.unanswered == 2 && a.rounds == 1);
+        CHECK(wn8030_auth_frame(&a, &init, 31, 1) == Wn8030AuthSendS3t1 && wn8030_auth_frame(&a, &ch, 32, 1) == Wn8030AuthAskToken);
+        CHECK(wn8030_auth_token(&a, a.gen, 0, tok, 33) == Wn8030AuthSendToken);
+        wn8030_auth_sent_token(&a, 34);
+        CHECK(a.done == 1 && a.stage == Wn8030AuthDone);
+        /* a detach drops the token in flight */
+        memset(&a, 0, sizeof a);
+        wn8030_auth_frame(&a, &req, 0, 1); wn8030_auth_frame(&a, &init, 1, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 2, 1) == Wn8030AuthAskToken);
+        const uint32_t old = a.gen;
+        wn8030_auth_reset(&a);
+        CHECK(a.gen == old + 1 && a.stage == Wn8030AuthIdle);
+        CHECK(wn8030_auth_token(&a, old, 0, tok, 3) == Wn8030AuthNothing && a.stale == 1 && a.stage == Wn8030AuthIdle);
+        /* a stuck round times out */
+        wn8030_auth_frame(&a, &req, 1000, 1); wn8030_auth_frame(&a, &init, 1001, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 1002, 1) == Wn8030AuthAskToken);
+        const uint32_t gen = a.gen;
+        wn8030_auth_tick(&a, 1002 + 4999);
+        CHECK(a.stage == Wn8030AuthWaitingToken && a.timeouts == 0);
+        wn8030_auth_tick(&a, 1002 + 5000);
+        CHECK(a.stage == Wn8030AuthIdle && a.timeouts == 1);
+        CHECK(wn8030_auth_token(&a, gen, 0, tok, 7000) == Wn8030AuthNothing && a.stage == Wn8030AuthIdle);
+        wn8030_auth_tick(&a, 99999);
+        CHECK(a.timeouts == 1);                                   /* Idle and Done never time out */
+        /* the timeout counts from the stage's start, across a wrapped clock */
+        wn8030_auth_frame(&a, &req, 0xfffffff0u, 1);
+        wn8030_auth_tick(&a, 0xfffffff0u + 4999u);
+        CHECK(a.stage == Wn8030AuthSentInit);
+        wn8030_auth_tick(&a, 0xfffffff0u + 5000u);
+        CHECK(a.stage == Wn8030AuthIdle && a.timeouts == 2);
+        /* a failed token */
+        wn8030_auth_frame(&a, &req, 10, 1); wn8030_auth_frame(&a, &init, 11, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 12, 1) == Wn8030AuthAskToken);
+        CHECK(wn8030_auth_token(&a, a.gen, -5, tok, 13) == Wn8030AuthNothing && a.stage == Wn8030AuthIdle);
+    }
     printf("PASS WN8030: %u checks\n", checks);
     return 0;
 }

@@ -73,6 +73,9 @@ typedef struct {
     uint32_t length;
     int attached;
     int16_t x, y, z;
+    uint8_t auth_param;         /* AuthRequest: frame byte 9 */
+    const uint8_t *uid;         /* AuthInit: the cover's 16-byte uid (inside the frame) */
+    const uint8_t *challenge;   /* AuthChallenge: the cover's 16-byte challenge (inside the frame) */
 } Wn8030Frame;
 
 uint8_t wn8030_sum8(const uint8_t *bytes, uint32_t length);
@@ -82,6 +85,36 @@ uint32_t wn8030_sum32(const uint8_t *bytes, uint32_t length);
 /* A control command with its register byte: out[0] = 0x5c, then the 66-byte frame. Returns the bytes to write (67), 0 for a payload
  * over 57 bytes. */
 uint32_t wn8030_control(uint8_t out[1 + WN8030_COMMAND_BYTES], uint8_t command, const uint8_t *payload, uint8_t length);
+
+/* Authentication (the cover locks its input after 7 requests that go unanswered). A round: the cover asks (0x24), the host sends 0x31
+ * "MIAUTH", the cover answers with its uid (0x31), the host sends 0x32 with the key slot and a fixed challenge, the cover answers with
+ * its challenge (0x32), the host sends 0x33 with the 16-byte token computed from both. */
+#define WN8030_AUTH_INIT 0x31u
+#define WN8030_AUTH_S3T1 0x32u
+#define WN8030_AUTH_S5T1 0x33u
+#define WN8030_AUTH_BYTES 16u
+#define WN8030_AUTH_TIMEOUT_MS 5000u
+/* Authentication commands with the register byte (67 bytes): the control layout, but frame byte 2 is 0x4f, not 0x4e. */
+uint32_t wn8030_auth_init(uint8_t out[1 + WN8030_COMMAND_BYTES]);
+uint32_t wn8030_auth_s3t1(uint8_t out[1 + WN8030_COMMAND_BYTES]);
+uint32_t wn8030_auth_s5t1(uint8_t out[1 + WN8030_COMMAND_BYTES], const uint8_t token[WN8030_AUTH_BYTES]);
+enum wn8030_auth_stage {Wn8030AuthIdle, Wn8030AuthSentInit, Wn8030AuthSentChallenge, Wn8030AuthWaitingToken, Wn8030AuthDone};
+enum wn8030_auth_action {Wn8030AuthNothing, Wn8030AuthSendInit, Wn8030AuthSendS3t1, Wn8030AuthAskToken, Wn8030AuthSendToken};
+struct wn8030_auth {
+    uint32_t gen;                         /* bumped by wn8030_auth_reset: a token for an older gen is dropped */
+    uint8_t stage;                        /* enum wn8030_auth_stage */
+    uint32_t since_ms;                    /* when the current stage began */
+    uint8_t uid[WN8030_AUTH_BYTES], challenge[WN8030_AUTH_BYTES], token[WN8030_AUTH_BYTES];
+    uint32_t requests, unanswered, rounds, done, timeouts, stale;   /* counters for the log and ioreg */
+};
+/* One cover frame (kind AuthRequest/AuthInit/AuthChallenge; others return Nothing). ready: the token service can take a request. */
+enum wn8030_auth_action wn8030_auth_frame(struct wn8030_auth *a, const Wn8030Frame *f, uint32_t now_ms, int ready);
+/* The token service answered for gen; returns SendToken (a->token holds it) only for the current gen while WaitingToken and status 0.
+ * A token that is not taken for gen or stage counts as stale; a failed one (status not 0) ends the round. */
+enum wn8030_auth_action wn8030_auth_token(struct wn8030_auth *a, uint32_t gen, int status, const uint8_t token[WN8030_AUTH_BYTES], uint32_t now_ms);
+void wn8030_auth_sent_token(struct wn8030_auth *a, uint32_t now_ms);   /* stage Done, ++done */
+void wn8030_auth_reset(struct wn8030_auth *a);                          /* detach / link interrupted: ++gen, stage Idle */
+void wn8030_auth_tick(struct wn8030_auth *a, uint32_t now_ms);         /* a stage other than Idle/Done older than the timeout: Idle, ++timeouts */
 
 /* Checks a RAM image (size, header magic, code inside the file, the header's byte sum of the code); returns 0 and the code size, or a
  * negative step: -1 size, -2 magic, -3 code size, -4 code checksum. */

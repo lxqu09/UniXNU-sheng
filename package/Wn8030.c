@@ -27,17 +27,85 @@ uint32_t wn8030_sum32(const uint8_t *bytes, uint32_t length)
     return sum;
 }
 
-uint32_t wn8030_control(uint8_t out[1 + WN8030_COMMAND_BYTES], uint8_t command, const uint8_t *payload, uint8_t length)
+/* The control layout with frame byte 2 given: 0x4e for control commands, 0x4f for authentication. */
+static uint32_t pack_command(uint8_t out[1 + WN8030_COMMAND_BYTES], uint8_t kind, uint8_t command, const uint8_t *payload, uint8_t length)
 {
     if (length > WN8030_COMMAND_BYTES - 9u || (length && !payload)) return 0;
     uint8_t *f = out + 1;
     out[0] = WN8030_REG_WRITE;
     zero(f, WN8030_COMMAND_BYTES);
-    f[0] = 0x32; f[2] = 0x4e; f[3] = 0x31; f[4] = 0x80; f[5] = 0x38;
+    f[0] = 0x32; f[2] = kind; f[3] = 0x31; f[4] = 0x80; f[5] = 0x38;
     f[6] = command; f[7] = length;
     for (uint32_t i = 0; i < length; ++i) f[8 + i] = payload[i];
     f[8 + length] = wn8030_sum8(f + 2, 6u + length);
     return 1 + WN8030_COMMAND_BYTES;
+}
+
+uint32_t wn8030_control(uint8_t out[1 + WN8030_COMMAND_BYTES], uint8_t command, const uint8_t *payload, uint8_t length)
+{
+    return pack_command(out, 0x4e, command, payload, length);
+}
+
+uint32_t wn8030_auth_init(uint8_t out[1 + WN8030_COMMAND_BYTES])
+{
+    return pack_command(out, 0x4f, WN8030_AUTH_INIT, (const uint8_t *)"MIAUTH", 6);
+}
+
+uint32_t wn8030_auth_s3t1(uint8_t out[1 + WN8030_COMMAND_BYTES])
+{
+    /* The key slot, then the host's fixed challenge. */
+    static const uint8_t payload[4 + WN8030_AUTH_BYTES] = {0, 0, 0, 2, 0x80, 0x3d, 0x84, 0x36, 0x29, 0x82, 0xde, 0x6a, 0x0e, 0x68, 0x1d, 0x3d, 0x6b, 0x32, 0xa5, 0xa6};
+    return pack_command(out, 0x4f, WN8030_AUTH_S3T1, payload, sizeof payload);
+}
+
+uint32_t wn8030_auth_s5t1(uint8_t out[1 + WN8030_COMMAND_BYTES], const uint8_t token[WN8030_AUTH_BYTES])
+{
+    return pack_command(out, 0x4f, WN8030_AUTH_S5T1, token, WN8030_AUTH_BYTES);
+}
+
+static void auth_stage(struct wn8030_auth *a, enum wn8030_auth_stage stage, uint32_t now_ms) {a->stage = (uint8_t)stage; a->since_ms = now_ms;}
+static void copy16(uint8_t *to, const uint8_t *from) {for (uint32_t i = 0; i < WN8030_AUTH_BYTES; ++i) to[i] = from[i];}
+
+enum wn8030_auth_action wn8030_auth_frame(struct wn8030_auth *a, const Wn8030Frame *f, uint32_t now_ms, int ready)
+{
+    switch (f->kind) {
+    case Wn8030AuthRequest:
+        ++a->requests;
+        if (!ready) {++a->unanswered; return Wn8030AuthNothing;}
+        auth_stage(a, Wn8030AuthSentInit, now_ms);   /* from any stage, Done included: an idle cover asks again */
+        ++a->rounds;
+        return Wn8030AuthSendInit;
+    case Wn8030AuthInit:
+        if (a->stage != Wn8030AuthSentInit || !f->uid) return Wn8030AuthNothing;
+        copy16(a->uid, f->uid);
+        auth_stage(a, Wn8030AuthSentChallenge, now_ms);
+        return Wn8030AuthSendS3t1;
+    case Wn8030AuthChallenge:
+        if (a->stage != Wn8030AuthSentChallenge || !f->challenge) return Wn8030AuthNothing;
+        copy16(a->challenge, f->challenge);
+        auth_stage(a, Wn8030AuthWaitingToken, now_ms);
+        return Wn8030AuthAskToken;
+    default: return Wn8030AuthNothing;
+    }
+}
+
+enum wn8030_auth_action wn8030_auth_token(struct wn8030_auth *a, uint32_t gen, int status, const uint8_t token[WN8030_AUTH_BYTES], uint32_t now_ms)
+{
+    if (gen != a->gen || a->stage != Wn8030AuthWaitingToken) {++a->stale; return Wn8030AuthNothing;}
+    if (status != 0 || !token) {auth_stage(a, Wn8030AuthIdle, now_ms); return Wn8030AuthNothing;}
+    copy16(a->token, token);
+    return Wn8030AuthSendToken;
+}
+
+void wn8030_auth_sent_token(struct wn8030_auth *a, uint32_t now_ms) {auth_stage(a, Wn8030AuthDone, now_ms); ++a->done;}
+void wn8030_auth_reset(struct wn8030_auth *a) {++a->gen; a->stage = Wn8030AuthIdle;}
+
+void wn8030_auth_tick(struct wn8030_auth *a, uint32_t now_ms)
+{
+    /* Unsigned: the count may wrap. */
+    if (a->stage == Wn8030AuthIdle || a->stage == Wn8030AuthDone || now_ms - a->since_ms < WN8030_AUTH_TIMEOUT_MS) return;
+    a->stage = Wn8030AuthIdle;
+    ++a->timeouts;
 }
 
 int wn8030_image_check(const uint8_t *image, uint32_t size, uint32_t *code_size)
@@ -117,9 +185,9 @@ int wn8030_parse(const uint8_t frame[WN8030_FRAME_BYTES], Wn8030Frame *out)
     case 0xa2:
         out->attached = (frame[12] & 3) == 3 ? 1 : (frame[12] & 3) == 0 ? 0 : -1;
         return out->kind = Wn8030Attach;
-    case 0x24: return out->kind = Wn8030AuthRequest;
-    case 0x31: return out->kind = Wn8030AuthInit;
-    case 0x32: return out->kind = Wn8030AuthChallenge;
+    case 0x24: out->auth_param = frame[9]; return out->kind = Wn8030AuthRequest;
+    case 0x31: out->uid = frame + 11; return out->kind = Wn8030AuthInit;
+    case 0x32: out->challenge = frame + 25; return out->kind = Wn8030AuthChallenge;
     default: return out->kind = Wn8030Other;
     }
 }
