@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests of the RPMB listener dispatcher (package/ShengRpmb.h). The fake storage records every transfer's direction, frame count
-// and first byte, hands out recognizable data, and can be told to fail the Nth transfer.
+// Host tests of the RPMB listener dispatcher (package/ShengRpmb.h) and the devauth session (package/ShengDevauth.h). The fake storage
+// records every transfer's direction, frame count and first byte, hands out recognizable data, and can be told to fail the Nth
+// transfer. The fake QTEE is the session's smc: it decodes every invocation itself, checks it against the call sequence, and answers
+// by script, with callbacks on the session's local objects during the loader invocation.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../ShengDevauth.h"
 #include "../ShengRpmb.h"
 
 static unsigned checks;
@@ -11,6 +14,7 @@ static unsigned checks;
 
 static uint32_t get32(const uint8_t *p, uint32_t off) {uint32_t v; memcpy(&v, p + off, 4); return v;}
 static void put32(uint8_t *p, uint32_t off, uint32_t v) {memcpy(p + off, &v, 4);}
+static int all_zero(const uint8_t *p, size_t n) {for (size_t i = 0; i < n; ++i) if (p[i]) return 0; return 1;}
 
 struct xfer {int to_device; uint32_t frames; uint8_t first, last2[2]; int zero510;};
 struct fake {
@@ -238,6 +242,454 @@ static void storage_failure_is_status(void)
     CHECK((int32_t)get32(buf, 4) != 0 && f.n == 5 && s.errors == 2);
 }
 
+/* ---- The devauth session ---- */
+
+enum {CLIENT_ENV = 0x11, REGISTER = 0x22, LOADER = 0x33, APP = 0x44};   /* object ids the fake QTEE hands out */
+#define RPMB_PA 0x0000000abcdef000ull
+
+static const uint8_t uid0[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
+static const uint8_t challenge0[16] = {0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf};
+static const uint8_t token0[16] = {0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f};
+static const uint8_t elf0[37] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0xb7, 0, 1, 0, 0, 0, 0x5a};
+/* MAP_REGION's answer: {u64 pa, u64 len, u32 perms = 6}, packed, little-endian; the listener memory is 24 KiB. */
+static const uint8_t mapping_want[20] = {0x00, 0xf0, 0xde, 0xbc, 0x0a, 0, 0, 0, 0x00, 0x60, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0};
+
+static uint8_t rpmb_mem[24576];
+static struct fake rpmb_dev;
+static struct sheng_devauth dv;
+
+/* The 0x2020 request for uid0 and challenge0, from literals. */
+static void expected_request(uint8_t req[128])
+{
+    memset(req, 0, 128);
+    memcpy(req, "\x01\x00\x00\x00\x20\x20\x00\x00", 8);
+    memcpy(req + 12, "000102030405060708090A0B0C0D0E0F", 32);
+    memcpy(req + 44, "00000002", 8);
+    memcpy(req + 52, challenge0, 16);
+}
+
+/* An invocation as QTEE reads it: header, argument table, and payloads packed 8-byte aligned in argument order. */
+struct msg {uint32_t cxt, op, counts; unsigned n, nt[4]; uint32_t w0[QTEE_MAX_ARGS], w1[QTEE_MAX_ARGS];};
+
+static struct {
+    _Alignas(8) uint8_t in[2048];
+    _Alignas(8) uint8_t out[1024];
+    unsigned invokes;                         /* INVOKEs seen; the 1-based number of an invoke is the step it stands for */
+    uint32_t log[16][3];                      /* cxt, op, counts of each invoke */
+    int callbacks;                            /* run the callback script during the loader invoke */
+    unsigned phase;                           /* callback in flight, 0 none */
+    unsigned fail_at, scm_fail_at, null_oo_at; /* invoke whose result is fail_result / whose smc fails / whose OO is NULL */
+    int32_t fail_result;
+    int scm_err;
+    uint32_t ta_status;                       /* le32 at rsp_out[0..3] */
+    uint8_t map[20];
+    uint32_t map_size, map_io, map_oo;
+    int32_t map_result;
+    int listener_checked, sleep_checked, refused_checked;
+    uint32_t sleeps[8];
+    unsigned nsleeps;
+} fq;
+
+static void decode_invoke(struct msg *m)
+{
+    const uint8_t *in = fq.in;
+    m->cxt = get32(in, 0), m->op = get32(in, 4), m->counts = get32(in, 8), m->n = 0;
+    CHECK(m->counts >> 16 == 0);
+    for (unsigned t = 0; t < 4; ++t) m->nt[t] = m->counts >> (4 * t) & 0xf, m->n += m->nt[t];
+    CHECK(m->n <= QTEE_MAX_ARGS && 12 + 8 * m->n <= sizeof fq.in);
+    uint32_t next = (12 + 8 * m->n + 7) & ~7u;
+    for (unsigned i = 0; i < m->n; ++i) {
+        m->w0[i] = get32(in, 12 + 8 * i), m->w1[i] = get32(in, 16 + 8 * i);
+        if (i < m->nt[0] + m->nt[1]) {
+            CHECK(m->w0[i] == next && (uint64_t)m->w0[i] + m->w1[i] <= sizeof fq.in);
+            next = m->w0[i] + ((m->w1[i] + 7) & ~7u);
+        }
+    }
+}
+
+static const uint8_t *ib_at(const struct msg *m, unsigned k) {return fq.in + m->w0[k];}
+static uint32_t ib32(const struct msg *m, unsigned k) {CHECK(m->w1[k] == 4); return get32(fq.in, m->w0[k]);}
+static uint32_t io_at(const struct msg *m, unsigned k) {return m->w0[m->nt[0] + m->nt[1] + k];}
+static void set_ob(const struct msg *m, unsigned k, const void *data, uint32_t size)
+{
+    unsigned i = m->nt[0] + k;
+    CHECK(size <= m->w1[i]);
+    memcpy(fq.in + m->w0[i], data, size);
+    put32(fq.in, 16 + 8 * i, size);
+}
+static void set_oo(const struct msg *m, unsigned k, uint32_t id)
+{
+    put32(fq.in, 12 + 8 * (m->nt[0] + m->nt[1] + m->nt[2] + k), fq.invokes == fq.null_oo_at ? QTEE_OBJ_NULL : id);
+}
+
+/* The call sequence (plan Global Constraints): each invoke must be exactly the next one. */
+static void expect_invoke(const struct msg *m)
+{
+    unsigned seq = fq.invokes;
+    static uint8_t want[128], rsp[128];
+    CHECK(seq <= 16);
+    fq.log[seq - 1][0] = m->cxt, fq.log[seq - 1][1] = m->op, fq.log[seq - 1][2] = m->counts;
+    switch (seq) {
+    case 1:   /* ROOT op 5: NULL credential -> client env */
+        CHECK(m->cxt == QTEE_OBJ_ROOT && m->op == 5 && m->counts == 0x1100 && io_at(m, 0) == QTEE_OBJ_NULL);
+        set_oo(m, 0, CLIENT_ENV);
+        break;
+    case 2:   /* open the listener registration service */
+        CHECK(m->cxt == CLIENT_ENV && m->op == 0 && m->counts == 0x1001 && ib32(m, 0) == 87);
+        set_oo(m, 0, REGISTER);
+        break;
+    case 3:   /* register the RPMB listener with its memory */
+        CHECK(m->cxt == REGISTER && m->op == 0 && m->counts == 0x0201 && ib32(m, 0) == 0x2000);
+        CHECK(io_at(m, 0) == SHENG_DEVAUTH_RPMB_CBO && io_at(m, 1) == SHENG_DEVAUTH_RPMB_MEM);
+        break;
+    case 4:   /* open the app loader */
+        CHECK(m->cxt == CLIENT_ENV && m->op == 0 && m->counts == 0x1001 && ib32(m, 0) == 122);
+        set_oo(m, 0, LOADER);
+        break;
+    case 5:   /* load from buffer */
+        CHECK(m->cxt == LOADER && m->op == 1 && m->counts == 0x1012);
+        CHECK(m->w1[0] == sizeof elf0 && memcmp(ib_at(m, 0), elf0, sizeof elf0) == 0);
+        CHECK(m->w1[1] == 8 && memcmp(ib_at(m, 1), "devauth\0", 8) == 0);
+        CHECK(m->w1[2] == 256);
+        set_ob(m, 0, "devauth", 8);
+        set_oo(m, 0, APP);
+        break;
+    default:  /* the offline token */
+        CHECK(m->cxt == APP && m->op == 0 && m->counts == 0x0424);
+        expected_request(want);
+        CHECK(m->w1[0] == 128 && memcmp(ib_at(m, 0), want, 128) == 0);
+        CHECK(m->w1[1] == 128 && all_zero(ib_at(m, 1), 128));
+        CHECK(m->w1[2] == 0 && ib32(m, 3) == 1);
+        CHECK(m->w1[4] == 128 && m->w1[5] == 128);
+        for (unsigned k = 0; k < 4; ++k) CHECK(io_at(m, k) == QTEE_OBJ_NULL);
+        set_ob(m, 0, want, 128);
+        memset(rsp, 0xee, sizeof rsp);
+        put32(rsp, 0, fq.ta_status), put32(rsp, 4, 0x2020);
+        memcpy(rsp + 8, token0, 16);
+        set_ob(m, 1, rsp, 128);
+        break;
+    }
+}
+
+static void callback_header(uint32_t cxt, uint32_t op, uint32_t counts)
+{
+    memset(fq.out, 0, sizeof fq.out);
+    put32(fq.out, 0, 0x55555555u), put32(fq.out, 4, cxt), put32(fq.out, 8, op), put32(fq.out, 12, counts);
+}
+
+/* The callback script of the loader invoke: MAP_REGION; an RPMB INIT request with an async release behind it; SLEEP; an object
+ * nobody hosts. Each answer is checked as QTEE would read it, then the next callback goes out. */
+static int callback_script(int answer)
+{
+    uint8_t *o = fq.out;
+    switch (answer ? fq.phase : 0) {
+    case 0:   /* primordial MAP_REGION: OB 20 at 40, IO the listener memory, OO */
+        callback_header(SHENG_DEVAUTH_PRIMORDIAL, 0, 0x1110);
+        put32(o, 16, 40), put32(o, 20, 20), put32(o, 24, SHENG_DEVAUTH_RPMB_MEM), put32(o, 32, 0xdeadbeefu);
+        memset(o + 40, 0xcc, 24);
+        fq.phase = 1;
+        return 1;
+    case 1:
+        fq.map_result = (int32_t)get32(o, 0), fq.map_size = get32(o, 20), fq.map_io = get32(o, 24), fq.map_oo = get32(o, 32);
+        memcpy(fq.map, o + 40, 20);
+        CHECK(get32(o, 16) == 40);
+        /* listener request: OB embeddedBufOffsets (16 at 64), OB is64 (4 at 80), 4 OO; then an async release at 64 + 16 + 8 */
+        callback_header(SHENG_DEVAUTH_RPMB_CBO, 0, 0x4020);
+        put32(o, 16, 64), put32(o, 20, 16), put32(o, 24, 80), put32(o, 28, 4);
+        for (unsigned i = 0; i < 4; ++i) put32(o, 32 + 8 * i, 0xdeadbeefu);
+        memset(o + 64, 0xcc, 24);
+        put32(o, 88, 0x00010000u), put32(o, 92, QTEE_OP_RELEASE), put32(o, 96, 1), put32(o, 100, SHENG_DEVAUTH_RPMB_MEM);
+        memset(rpmb_mem, 0xee, 64);
+        put32(rpmb_mem, 0, 0x101), put32(rpmb_mem, 4, 2);
+        fq.phase = 2;
+        return 1;
+    case 2:
+        CHECK(get32(o, 0) == 0 && get32(o, 16) == 64 && get32(o, 20) == 0 && get32(o, 24) == 80 && get32(o, 28) == 4);
+        CHECK(get32(o, 80) == 0);
+        for (unsigned i = 0; i < 4; ++i) CHECK(get32(o, 32 + 8 * i) == QTEE_OBJ_NULL);
+        CHECK(all_zero(o + 88, sizeof fq.out - 88));   /* the release was drained */
+        CHECK(get32(rpmb_mem, 0) == 0x101 && get32(rpmb_mem, 4) == 2 && get32(rpmb_mem, 8) == 0);
+        CHECK(get32(rpmb_mem, 12) == 4096 && get32(rpmb_mem, 16) == 2 && get32(rpmb_mem, 20) == 9);
+        fq.listener_checked = 1;
+        callback_header(SHENG_DEVAUTH_PRIMORDIAL, 2, 0x0001);   /* SLEEP 3 ms: IB 4 at 24 */
+        put32(o, 16, 24), put32(o, 20, 4), put32(o, 24, 3);
+        fq.phase = 3;
+        return 1;
+    case 3:
+        CHECK(get32(o, 0) == 0 && fq.nsleeps == 1 && fq.sleeps[0] == 3);
+        fq.sleep_checked = 1;
+        callback_header(0x80000007u, 0, 0);
+        fq.phase = 4;
+        return 1;
+    default:
+        CHECK(get32(o, 0) == (uint32_t)QTEE_ERR_UNAVAIL);
+        fq.refused_checked = 1;
+        fq.phase = 0;
+        return 0;
+    }
+}
+
+static int fq_smc(void *ctx, int cb_rsp, uint64_t *type, int64_t *result)
+{
+    struct msg m;
+    CHECK(ctx == &dv);
+    *type = 0, *result = 0;
+    if (!cb_rsp) {
+        CHECK(fq.phase == 0);
+        ++fq.invokes;
+        decode_invoke(&m);
+        expect_invoke(&m);
+        if (fq.invokes == fq.scm_fail_at) return fq.scm_err;
+        if (fq.invokes == 5 && fq.callbacks && callback_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
+    } else {
+        CHECK(fq.phase != 0);
+        if (callback_script(1)) {*type = QTEE_RESULT_CALLBACK; return 0;}
+    }
+    if (fq.invokes == fq.fail_at) *result = fq.fail_result;
+    return 0;
+}
+
+static void fq_sleep(void *ctx, uint32_t ms)
+{
+    CHECK(ctx == &dv && fq.nsleeps < 8);
+    fq.sleeps[fq.nsleeps++] = ms;
+}
+
+static void session(int callbacks)
+{
+    memset(&fq, 0, sizeof fq);
+    fq.callbacks = callbacks;
+    fake_init(&rpmb_dev);
+    memset(rpmb_mem, 0, sizeof rpmb_mem);
+    memset(&dv, 0, sizeof dv);
+    dv.qtee = (struct qtee_session){.in = fq.in, .out = fq.out, .in_size = sizeof fq.in, .out_size = sizeof fq.out, .smc = fq_smc};
+    dv.storage = storage(&rpmb_dev);
+    dv.rpmb = rpmb_mem, dv.rpmb_size = sizeof rpmb_mem, dv.rpmb_pa = RPMB_PA;
+    dv.sleep_ms = fq_sleep;
+    sheng_devauth_init(&dv);
+    CHECK(dv.qtee.ctx == &dv && dv.qtee.dispatch && dv.stage == DevauthNone);
+}
+
+static int contains(const uint8_t *hay, size_t n, const char *needle, size_t k)
+{
+    for (size_t i = 0; i + k <= n; ++i) if (memcmp(hay + i, needle, k) == 0) return 1;
+    return 0;
+}
+
+static void request_layout(void)
+{
+    static uint8_t req[128], want[128];
+    memset(req, 0xee, sizeof req);
+    sheng_devauth_request(uid0, challenge0, req);
+    CHECK(memcmp(req, "\x01\x00\x00\x00\x20\x20\x00\x00", 8) == 0 && all_zero(req + 8, 4));
+    CHECK(memcmp(req + 12, "000102030405060708090A0B0C0D0E0F", 32) == 0);
+    CHECK(memcmp(req + 44, "00000002", 8) == 0 && memcmp(req + 52, challenge0, 16) == 0 && all_zero(req + 68, 60));
+    expected_request(want);
+    CHECK(memcmp(req, want, 128) == 0);
+    static const uint8_t uid1[16] = {0xff, 0xab, 0x5c, 0x09, 0xa0, 0x1e, 0xd7, 0x3b, 0x80, 0x00, 0xc4, 0xf2, 0x6d, 0x99, 0xbe, 0x10};
+    sheng_devauth_request(uid1, challenge0, req);
+    CHECK(memcmp(req + 12, "FFAB5C09A01ED73B8000C4F26D99BE10", 32) == 0);
+}
+
+static void open_load_and_one_token(void)
+{
+    static const uint32_t seq[7][3] = {{QTEE_OBJ_ROOT, 5, 0x1100}, {CLIENT_ENV, 0, 0x1001}, {REGISTER, 0, 0x0201},
+                                       {CLIENT_ENV, 0, 0x1001}, {LOADER, 1, 0x1012}, {APP, 0, 0x0424}, {APP, 0, 0x0424}};
+    uint8_t tok[16];
+    session(1);
+    CHECK(sheng_devauth_open(&dv) == 0 && dv.stage == DevauthListener);
+    CHECK(dv.client_env == CLIENT_ENV && dv.register_obj == REGISTER && fq.invokes == 3);
+    CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) == 0 && dv.stage == DevauthLoaded);
+    CHECK(dv.loader == LOADER && dv.app == APP && fq.invokes == 5);
+    CHECK(fq.listener_checked && fq.sleep_checked && fq.refused_checked && fq.phase == 0);
+    CHECK(dv.qtee.callbacks == 4 && dv.qtee.releases == 1);
+    CHECK(dv.rpmb_stats.inits == 1 && dv.rpmb_stats.errors == 0 && dv.rpmb_stats.last_cmd == 0x101);
+    memset(tok, 0, sizeof tok);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0);
+    CHECK(dv.tokens == 1 && dv.token_failures == 0 && dv.stage == DevauthLoaded && dv.failed_step == 0);
+    /* The uid's text is not left behind in the inbound buffer. */
+    CHECK(!contains(fq.in, sizeof fq.in, "000102030405060708090A0B0C0D0E0F", 32));
+    memset(tok, 0, sizeof tok);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0 && dv.tokens == 2);
+    CHECK(fq.invokes == 7 && dv.qtee.invokes == 7);
+    for (unsigned i = 0; i < 7; ++i) CHECK(memcmp(fq.log[i], seq[i], sizeof seq[i]) == 0);
+}
+
+static void fs_listener_missing_is_fine(void)
+{
+    uint8_t tok[16];
+    session(0);
+    CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == 0);
+    fq.ta_status = SHENG_DEVAUTH_FS_UNAVAILABLE;
+    memset(tok, 0, sizeof tok);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0 && dv.tokens == 1);
+    fq.ta_status = 0x12345678u;
+    memset(tok, 0xaa, sizeof tok);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) != 0 && all_zero(tok, sizeof tok));
+    CHECK(dv.token_failures == 1 && dv.tokens == 1 && dv.failed_step == 6 && dv.last_result == 0x12345678 && dv.last_scm == 0);
+    /* A refused challenge leaves the application loaded: the next one gets its token. */
+    CHECK(dv.stage == DevauthLoaded);
+    fq.ta_status = 0;
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == 0 && memcmp(tok, token0, 16) == 0 && dv.tokens == 2);
+    CHECK(fq.invokes == 8);
+}
+
+static void a_failing_step_is_recorded(void)
+{
+    uint8_t tok[16];
+    session(0);
+    fq.fail_at = 5, fq.fail_result = 5;
+    CHECK(sheng_devauth_open(&dv) == 0);
+    CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) != 0);
+    CHECK(dv.failed_step == 5 && dv.last_result == 5 && dv.last_scm == 0 && dv.stage == DevauthFailed);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -22 && fq.invokes == 5);
+}
+
+static int run_all(void)
+{
+    uint8_t tok[16];
+    if (sheng_devauth_open(&dv)) return 1;
+    if (sheng_devauth_load(&dv, elf0, sizeof elf0)) return 2;
+    if (sheng_devauth_token(&dv, uid0, challenge0, tok)) return 3;
+    return 0;
+}
+
+static void every_step_records_its_failure(void)
+{
+    uint8_t tok[16];
+    for (unsigned k = 1; k <= 6; ++k) {
+        /* QTEE answers with an error result. */
+        session(0);
+        fq.fail_at = k, fq.fail_result = 0x40 + (int32_t)k;
+        CHECK(run_all() != 0 && fq.invokes == k);
+        CHECK(dv.failed_step == k && dv.last_result == 0x40 + (int32_t)k && dv.last_scm == 0);
+        CHECK(dv.stage == (k < 6 ? DevauthFailed : DevauthLoaded) && dv.token_failures == (uint32_t)(k == 6));
+        /* The SMC itself fails: the session cannot be trusted any more, whatever the step. */
+        session(0);
+        fq.scm_fail_at = k, fq.scm_err = -5;
+        CHECK(run_all() != 0 && fq.invokes == k);
+        CHECK(dv.failed_step == k && dv.last_scm == -5 && dv.last_result == 0 && dv.stage == DevauthFailed);
+        CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -22 && fq.invokes == k);
+        /* Success with a NULL object where one is due. */
+        if (k == 3 || k == 6) continue;
+        session(0);
+        fq.null_oo_at = k;
+        CHECK(run_all() != 0 && fq.invokes == k);
+        CHECK(dv.failed_step == k && dv.last_result == 0 && dv.last_scm == 0 && dv.stage == DevauthFailed);
+    }
+}
+
+static void map_region_gives_the_listener_memory(void)
+{
+    session(1);
+    CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == 0);
+    CHECK(fq.map_result == 0 && fq.map_size == 20 && fq.map_io == SHENG_DEVAUTH_RPMB_MEM && fq.map_oo == SHENG_DEVAUTH_RPMB_MEM);
+    CHECK(memcmp(fq.map, mapping_want, sizeof mapping_want) == 0);
+}
+
+static void out_of_order_calls_are_refused(void)
+{
+    uint8_t tok[16];
+    session(0);
+    CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) == -22 && sheng_devauth_token(&dv, uid0, challenge0, tok) == -22);
+    dv.rpmb = NULL;
+    CHECK(sheng_devauth_open(&dv) == -22);
+    dv.rpmb = rpmb_mem, dv.rpmb_size = SHENG_RPMB_BUF_LEN - 1;
+    CHECK(sheng_devauth_open(&dv) == -22);
+    dv.rpmb_size = sizeof rpmb_mem;
+    CHECK(fq.invokes == 0 && dv.stage == DevauthNone && dv.failed_step == 0);
+    CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_open(&dv) == -22 && fq.invokes == 3);
+    CHECK(sheng_devauth_load(&dv, NULL, 10) == -22 && sheng_devauth_load(&dv, elf0, 0) == -22);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -22 && fq.invokes == 3);
+    CHECK(sheng_devauth_load(&dv, elf0, sizeof elf0) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == -22 && fq.invokes == 5);
+    CHECK(sheng_devauth_token(&dv, NULL, challenge0, tok) == -22 && sheng_devauth_token(&dv, uid0, NULL, tok) == -22);
+    CHECK(sheng_devauth_token(&dv, uid0, challenge0, NULL) == -22 && fq.invokes == 5 && dv.failed_step == 0);
+    /* init starts a new session and keeps what the caller set up. */
+    sheng_devauth_init(&dv);
+    CHECK(dv.stage == DevauthNone && dv.app == 0 && dv.tokens == 0 && dv.rpmb == rpmb_mem && dv.qtee.smc == fq_smc);
+    fq.invokes = 0;
+    CHECK(run_all() == 0 && fq.invokes == 6 && dv.tokens == 1);
+}
+
+/* The local objects, called the way qtee_invoke calls them. */
+static void local_objects(void)
+{
+    static struct qtee_callback cb;
+    static uint8_t map[24];
+    uint8_t ms[4] = {0x10, 0x27, 0, 0}, ob0[8], ob1[4];
+    session(0);
+    int32_t (*dispatch)(void *, struct qtee_callback *) = dv.qtee.dispatch;
+    /* primordial YIELD and SLEEP */
+    memset(&cb, 0, sizeof cb);
+    cb.cxt = SHENG_DEVAUTH_PRIMORDIAL, cb.op = 1;
+    CHECK(dispatch(&dv, &cb) == 0 && fq.nsleeps == 1 && fq.sleeps[0] == 1);
+    cb.op = 2, cb.n = 1, cb.args[0] = (struct qtee_arg){QteeIB, ms, 4, 0};
+    CHECK(dispatch(&dv, &cb) == 0 && fq.nsleeps == 2 && fq.sleeps[1] == 10000);
+    cb.args[0].size = 3;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.args[0] = (struct qtee_arg){QteeOB, ms, 4, 0};
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.n = 0;
+    CHECK(dispatch(&dv, &cb) == -22 && fq.nsleeps == 2);
+    /* primordial MAP_REGION */
+    memset(map, 0xcc, sizeof map);
+    cb.op = 0, cb.n = 3;
+    cb.args[0] = (struct qtee_arg){QteeOB, map, 20, 0};
+    cb.args[1] = (struct qtee_arg){QteeIO, NULL, 0, SHENG_DEVAUTH_RPMB_MEM};
+    cb.args[2] = (struct qtee_arg){QteeOO, NULL, 0, 0xdeadbeefu};
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MEM && cb.args[0].size == 20);
+    CHECK(memcmp(map, mapping_want, sizeof mapping_want) == 0 && map[20] == 0xcc);
+    cb.args[1].object = SHENG_DEVAUTH_RPMB_CBO;                     /* only the listener memory maps */
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.args[1].object = SHENG_DEVAUTH_RPMB_MEM, cb.args[0].size = 19;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.args[0].size = 20, cb.args[2].type = QteeIO;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.args[2].type = QteeOO, cb.n = 2;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.op = 3, cb.n = 0;
+    CHECK(dispatch(&dv, &cb) == -22);
+    /* the listener memory takes any op */
+    cb.cxt = SHENG_DEVAUTH_RPMB_MEM, cb.op = 0;
+    CHECK(dispatch(&dv, &cb) == 0);
+    cb.op = 7;
+    CHECK(dispatch(&dv, &cb) == 0);
+    /* the listener: wait, request, unknown op */
+    cb.cxt = SHENG_DEVAUTH_RPMB_CBO, cb.op = 1;
+    CHECK(dispatch(&dv, &cb) == 0);
+    cb.op = 2;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.op = 0, cb.n = 6;
+    memset(ob0, 0xcc, sizeof ob0), memset(ob1, 0xcc, sizeof ob1);
+    cb.args[0] = (struct qtee_arg){QteeOB, ob0, sizeof ob0, 0};
+    cb.args[1] = (struct qtee_arg){QteeOB, ob1, sizeof ob1, 0};
+    for (unsigned i = 2; i < 6; ++i) cb.args[i] = (struct qtee_arg){QteeOO, NULL, 0, 0xdeadbeefu};
+    put32(rpmb_mem, 0, 0x101), put32(rpmb_mem, 4, 1);
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[0].size == 0 && cb.args[1].size == 4 && get32(ob1, 0) == 0);
+    for (unsigned i = 2; i < 6; ++i) CHECK(cb.args[i].object == QTEE_OBJ_NULL);
+    CHECK(dv.rpmb_stats.inits == 1 && get32(rpmb_mem, 0) == 0x101 && get32(rpmb_mem, 12) == 4096);
+    cb.n = 5;                                                       /* a request of another shape is not served */
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.n = 6, cb.args[1].size = 3;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.args[1].size = 4, cb.args[5].type = QteeOB;
+    CHECK(dispatch(&dv, &cb) == -22 && dv.rpmb_stats.inits == 1);
+    cb.args[5].type = QteeOO;
+    put32(rpmb_mem, 0, 0x105);                                      /* a command the dispatcher does not know */
+    CHECK(dispatch(&dv, &cb) == -22 && dv.rpmb_stats.errors == 1);
+    /* objects nobody hosts */
+    cb.cxt = 0x80000003u, cb.op = 0, cb.n = 0;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.cxt = 0x80000000u + 0x10u;
+    CHECK(dispatch(&dv, &cb) == -22);
+    /* without a sleep function YIELD and SLEEP still succeed */
+    dv.sleep_ms = NULL;
+    cb.cxt = SHENG_DEVAUTH_PRIMORDIAL, cb.op = 1;
+    CHECK(dispatch(&dv, &cb) == 0);
+    cb.op = 2, cb.n = 1, cb.args[0] = (struct qtee_arg){QteeIB, ms, 4, 0};
+    CHECK(dispatch(&dv, &cb) == 0 && fq.nsleeps == 2);
+}
+
 int main(void)
 {
     init_v1_v2();
@@ -248,6 +700,14 @@ int main(void)
     partition();
     oversized_refused();
     storage_failure_is_status();
+    request_layout();
+    open_load_and_one_token();
+    fs_listener_missing_is_fine();
+    a_failing_step_is_recorded();
+    every_step_records_its_failure();
+    map_region_gives_the_listener_memory();
+    out_of_order_calls_are_refused();
+    local_objects();
     printf("%u checks\n", checks);
     return 0;
 }
