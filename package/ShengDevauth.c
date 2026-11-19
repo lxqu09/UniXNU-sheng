@@ -31,15 +31,15 @@ static int32_t primordial(struct sheng_devauth *d, struct qtee_callback *cb)
     struct qtee_arg *a = cb->args;
     switch (cb->op) {
     case PrimordialMapRegion: {
-        /* Only the listener memory maps; the memory object is its own mapping object, as Linux does. */
+        /* Only the listener memory maps, under either of its ids; the mapping object is the same memory under its own id. */
         if (cb->n != 3 || a[0].type != QteeOB || a[0].size < MAPPING_INFO || a[1].type != QteeIO ||
-            a[1].object != SHENG_DEVAUTH_RPMB_MEM || a[2].type != QteeOO) return -22;
+            (a[1].object != SHENG_DEVAUTH_RPMB_MEM && a[1].object != SHENG_DEVAUTH_RPMB_MAP) || a[2].type != QteeOO) return -22;
         uint8_t *info = a[0].buf;
         put_le(info, d->rpmb_pa, 8);
         put_le(info + 8, d->rpmb_size, 8);
         put_le(info + 16, PERM_RW, 4);
         a[0].size = MAPPING_INFO;
-        a[2].object = SHENG_DEVAUTH_RPMB_MEM;
+        a[2].object = SHENG_DEVAUTH_RPMB_MAP;
         return 0;
     }
     case PrimordialYield:
@@ -78,8 +78,8 @@ static int32_t devauth_dispatch(void *ctx, struct qtee_callback *cb)
     switch (cb->cxt) {
     case SHENG_DEVAUTH_PRIMORDIAL: return primordial(d, cb);
     case SHENG_DEVAUTH_RPMB_CBO: return listener(d, cb);
-    /* The listener memory takes only RELEASE and RETAIN, which qtee_invoke answers before dispatch; any other op on it is refused,
-     * as Linux refuses it. So is any op on an object this side does not host. QTEE sees UNAVAIL. */
+    /* The listener memory and its mapping object take only RELEASE and RETAIN, which qtee_invoke answers before dispatch; any other op
+     * on them is refused, as Linux refuses it. So is any op on an object this side does not host. QTEE sees UNAVAIL. */
     default: return -22;
     }
 }

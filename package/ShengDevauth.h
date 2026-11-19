@@ -16,6 +16,10 @@
 #define SHENG_DEVAUTH_PRIMORDIAL 0x80000000u
 #define SHENG_DEVAUTH_RPMB_CBO 0x80000001u
 #define SHENG_DEVAUTH_RPMB_MEM 0x80000002u
+/* The listener memory's mapping object, the OO of MAP_REGION: the same memory under an id of its own, as Linux qcomtee gives every
+ * object it sends QTEE a fresh id (qcomtee_update_msg). Sending the memory object's id back is not proven wrong: it is the one
+ * difference from Linux found where QTEE refused the registration with 1 after one callback. */
+#define SHENG_DEVAUTH_RPMB_MAP 0x80000003u
 #define SHENG_DEVAUTH_CLIENT_REGISTER_LISTENER 87u
 #define SHENG_DEVAUTH_CLIENT_APP_LOADER 122u
 #define SHENG_DEVAUTH_OFFLINE_TOKEN 0x2020u

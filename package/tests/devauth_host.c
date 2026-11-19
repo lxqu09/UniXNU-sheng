@@ -644,7 +644,7 @@ static void map_region_gives_the_listener_memory(void)
 {
     session(1);
     CHECK(sheng_devauth_open(&dv) == 0 && sheng_devauth_load(&dv, elf0, sizeof elf0) == 0);
-    CHECK(fq.map_result == 0 && fq.map_size == 20 && fq.map_io == SHENG_DEVAUTH_RPMB_MEM && fq.map_oo == SHENG_DEVAUTH_RPMB_MEM);
+    CHECK(fq.map_result == 0 && fq.map_size == 20 && fq.map_io == SHENG_DEVAUTH_RPMB_MEM && fq.map_oo == SHENG_DEVAUTH_RPMB_MAP);
     CHECK(memcmp(fq.map, mapping_want, sizeof mapping_want) == 0);
 }
 
@@ -703,7 +703,12 @@ static void local_objects(void)
     cb.args[0] = (struct qtee_arg){QteeOB, map, 20, 0};
     cb.args[1] = (struct qtee_arg){QteeIO, NULL, 0, SHENG_DEVAUTH_RPMB_MEM};
     cb.args[2] = (struct qtee_arg){QteeOO, NULL, 0, 0xdeadbeefu};
-    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MEM && cb.args[0].size == 20);
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP && cb.args[0].size == 20);
+    CHECK(memcmp(map, mapping_want, sizeof mapping_want) == 0 && map[20] == 0xcc);
+    /* The mapping object is the same memory: mapping it again gives the same region, as Linux maps any memory object it is given. */
+    memset(map, 0xcc, sizeof map);
+    cb.args[1].object = SHENG_DEVAUTH_RPMB_MAP, cb.args[2].object = 0xdeadbeefu;
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP && cb.args[0].size == 20);
     CHECK(memcmp(map, mapping_want, sizeof mapping_want) == 0 && map[20] == 0xcc);
     cb.args[1].object = SHENG_DEVAUTH_RPMB_CBO;                     /* only the listener memory maps */
     CHECK(dispatch(&dv, &cb) == -22);
@@ -717,6 +722,10 @@ static void local_objects(void)
     CHECK(dispatch(&dv, &cb) == -22);
     /* the listener memory serves no op (RELEASE and RETAIN never reach dispatch): refused, QTEE sees UNAVAIL */
     cb.cxt = SHENG_DEVAUTH_RPMB_MEM, cb.op = 0;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.op = 7;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.cxt = SHENG_DEVAUTH_RPMB_MAP, cb.op = 0;                     /* nor does its mapping object */
     CHECK(dispatch(&dv, &cb) == -22);
     cb.op = 7;
     CHECK(dispatch(&dv, &cb) == -22);
