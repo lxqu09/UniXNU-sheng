@@ -13,8 +13,10 @@
 
 struct sheng_rpmb_storage {
     void *ctx;
+    /* The RPMB size and frames per command; asked for INIT and again for every READ and WRITE. 0 or an error. */
     int (*info)(void *ctx, uint32_t *sectors512, uint32_t *rel_wr_count);
-    /* to_device 1: SECURITY PROTOCOL OUT of frames*512 bytes from buf; 0: SECURITY PROTOCOL IN into buf. 0 or an error. */
+    /* to_device 1: SECURITY PROTOCOL OUT of frames*512 bytes from buf; 0: SECURITY PROTOCOL IN into buf. 0 or an error. With
+     * to_device 1 it must only read buf, never write it: the WRITE's READ_RESULT_REG frame is a static const passed through a cast. */
     int (*transfer)(void *ctx, int to_device, void *buf, uint32_t frames);
 };
 

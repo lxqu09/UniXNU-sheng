@@ -64,7 +64,7 @@ extern "C" bool sheng_devauth_ready(void) __attribute__((weak_import));
 extern "C" bool sheng_devauth_submit(uint32_t gen, const uint8_t uid[16], const uint8_t challenge[16],
                                      void (*done)(void *ctx, uint32_t gen, int status, const uint8_t token[16]), void *ctx)
     __attribute__((weak_import));
-extern "C" volatile uint32_t native_devauth_stats[16] __attribute__((weak_import));   // [1]: the service's last failed step
+extern "C" volatile uint32_t native_devauth_stats[20] __attribute__((weak_import));   // [1]: the service's last failed step
 // The controller's RAM image, generated at build time from .cache/firmware/nanosic/MCU_Upgrade.bin.
 extern "C" const uint8_t native_keyboard_firmware[];
 extern "C" const uint32_t native_keyboard_firmware_size;
@@ -74,7 +74,7 @@ extern "C" const uint32_t native_keyboard_firmware_size;
 // interrupts, [6] frames read, [7] keyboard | consumer << 8 | touchpad << 16 reports passed (low 8 bits each), [8] attached (bit 0) |
 // its link interrupted (bit 1) | attaches << 8 | HID devices that failed to start << 24, [9] lid closed | tablet mode << 1 | hall interrupts << 8, [10] input enabled,
 // [11] I2C failures, [12] engine interrupts, [13] last I2C error | its M_IRQ status << 8, [14] commands sent, [15] authentication
-// requests | other frames << 16, [16] touching palms sent as lifted
+// frames (0x24 requests, 0x31 and 0x32 answers) | other frames << 16, [16] touching palms sent as lifted
 extern "C" {volatile int32_t native_keyboard_stats[17];}
 // 1 while the lid hall sensor sees the cover closed over the screen; the macOS touchscreen drops its reports then (TouchLid.h). Written
 // only once the thread serves the cover (stage 7), so a cover that never comes up leaves it 0 and the touchscreen as it was.
@@ -492,6 +492,21 @@ bool applyInputState() {
     return ok;
 }
 
+// Every authentication round ends with one log line: authenticated, failed (authFailed), or one of these when it ends without a
+// token sent: it timed out (5 s, Wn8030.h), a new request superseded it, or the cover went away. Only a round in progress counts; a
+// token that still comes for it is dropped as stale, with a line of its own.
+bool roundOpen(uint8_t roundStage) {
+    return roundStage == Wn8030AuthSentInit || roundStage == Wn8030AuthSentChallenge || roundStage == Wn8030AuthWaitingToken;
+}
+void endRound(const char *why) {
+    Keyboard *kb = gKb;
+    const uint32_t gen = kb->auth.gen;
+    const uint8_t roundStage = kb->auth.stage;
+    wn8030_auth_reset(&kb->auth);
+    if (roundOpen(roundStage))
+        IOLog("sheng keyboard: cover authentication round ended by the %s (gen %u, stage %u)\n", why, gen, roundStage);
+}
+
 void attachCover() {
     Keyboard *kb = gKb;
     kb->caps = false;                 // the controller keeps the Caps Lock LED between attaches; the system starts with it off
@@ -507,7 +522,7 @@ void attachCover() {
 void detachCover() {
     Keyboard *kb = gKb;
     kb->service.statePending = false;
-    wn8030_auth_reset(&kb->auth);     // a token still owed to the round is dropped when it comes
+    endRound("detach");               // a token still owed to the round is dropped when it comes
     if (sheng_battery_keyboard_attached) sheng_battery_keyboard_attached(0);
     if (IOService *hid = kb->hid) {
         kb->hid = nullptr;
@@ -521,7 +536,7 @@ void detachCover() {
 // authentication round ends (a token still owed to it is dropped).
 void interruptCover() {
     releaseInputs();
-    wn8030_auth_reset(&gKb->auth);
+    endRound("link interruption");
     native_keyboard_stats[8] = native_keyboard_stats[8] | 2;
 }
 
@@ -634,7 +649,11 @@ void tokenDone(void *, uint32_t gen, int status, const uint8_t token[WN8030_AUTH
 void answerAuth(const Wn8030Frame &f, uint32_t now) {
     Keyboard *kb = gKb;
     const bool ready = kb->authEnabled && sheng_devauth_ready && sheng_devauth_ready();
+    const uint32_t priorGen = kb->auth.gen;
+    const uint8_t priorStage = kb->auth.stage;
     const wn8030_auth_action action = wn8030_auth_frame(&kb->auth, &f, now, ready);
+    if (action == Wn8030AuthSendInit && roundOpen(priorStage))
+        IOLog("sheng keyboard: cover authentication round superseded by a new request (gen %u, stage %u)\n", priorGen, priorStage);
     uint8_t out[1 + WN8030_COMMAND_BYTES];
     uint32_t n = 0;
     int command = 0;
@@ -666,6 +685,7 @@ void takeToken() {
     Keyboard *kb = gKb;
     const uint32_t seq = __atomic_load_n(&kb->tokenSeq, __ATOMIC_ACQUIRE);
     if (seq == kb->tokenSeen) return;
+    const uint32_t stale = kb->auth.stale;
     kb->auth.stale += seq - kb->tokenSeen - 1;
     kb->tokenSeen = seq;
     const uint32_t gen = __atomic_load_n(&kb->tokenGen, __ATOMIC_ACQUIRE);
@@ -676,6 +696,10 @@ void takeToken() {
     const uint32_t failed = kb->auth.failed;
     const wn8030_auth_action action = wn8030_auth_token(&kb->auth, gen, status, token, now);
     wipe(token, sizeof token);
+    // The answers this take dropped: older ones overwritten before this thread read them, and the newest when its round is over.
+    if (kb->auth.stale != stale)
+        IOLog("sheng keyboard: cover authentication token dropped as stale (newest gen %u, round gen %u, dropped %u)\n", gen,
+              kb->auth.gen, kb->auth.stale - stale);
     if (action != Wn8030AuthSendToken) {
         if (kb->auth.failed != failed) authFailed(gen, status);
         return;
@@ -854,7 +878,11 @@ void serve() {
         }
         takeToken();
         kb->service.step(io);
+        const uint32_t timeouts = kb->auth.timeouts, roundGen = kb->auth.gen;
+        const uint8_t roundStage = kb->auth.stage;
         wn8030_auth_tick(&kb->auth, static_cast<uint32_t>(nowMs()));   // the hall poll wakes this loop at least once a second
+        if (kb->auth.timeouts != timeouts)
+            IOLog("sheng keyboard: cover authentication round timed out (gen %u, stage %u)\n", roundGen, roundStage);
         publishAuth();
         const uint64_t next = kb->service.deadline(nowMs(), io.irqs());
         const uint64_t hallDeadline = kb->hallPending ? kb->hallDue : kb->hallPoll;

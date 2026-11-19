@@ -7,9 +7,10 @@
 //   2  shared memory: the inbound (256 KiB) and outbound (16 KiB) message buffers and the RPMB listener's memory (24 KiB), physically
 //      contiguous and page aligned, below 4 GiB when the allocator can; where the SHM bridge is available and enables, each buffer
 //      gets a bridge (otherwise QTEE takes plain physical addresses)
-//   3  the session: the kernel's client env and the RPMB listener (0x2000) registered with its memory
-//   4  devauth.mbn from the Data addon (kDevauthFirmware): once the addon's files are written (gpu-addon=1), opened every 250 ms for
+//   3  devauth.mbn from the Data addon (kDevauthFirmware): once the addon's files are written (gpu-addon=1), opened every 250 ms for
 //      up to 120 s
+//   4  the session: the kernel's client env and the RPMB listener (0x2000) registered with its memory. Only once the file opens: the
+//      root volume and Data are mounted by then, so ShengUfs, which serves them, also answers the listener's first RPMB request
 //   5  the application loaded from a heap copy of the file (the loader's message copies it into the inbound buffer)
 //   6  serving: one request slot (a newer request replaces one not yet started); each request is one 0x2020 command, answered through
 //      the caller's callback on this thread
@@ -38,7 +39,8 @@ extern "C" {
 int sheng_fw_open(const char *path, void **handle, uint64_t *size);
 int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
-// drivers/ShengUfs (NativeUfs.cpp): the RPMB well-known LUN, whose errors never quarantine the host. to_device 1 only reads buf.
+// drivers/ShengUfs (NativeUfs.cpp): the RPMB well-known LUN. Its errors never quarantine the host, except a fatal controller status
+// an RPMB command raises, which the next disk command sees (ShengUfs README). 0 or an IOReturn. to_device 1 only reads buf.
 int native_ufs_rpmb_info(uint32_t *sectors512, uint32_t *rel_wr_count) __attribute__((weak_import));
 int native_ufs_rpmb_transfer(int to_device, void *buf, uint32_t frames) __attribute__((weak_import));
 // The xnu addon mount (gpu-addon=1) writes the Data addon's files below /private/var/ngpu before it sets this to 1.
@@ -49,8 +51,10 @@ extern volatile int native_gpu_addon_stage __attribute__((weak_import));
 // 14 loader, 15 load, 16 token; a refused token leaves the thread serving), [2] its result, [3] its SCM error, [4] tokens, [5] token
 // failures, [6] callbacks, [7] RPMB inits, [8] reads, [9] writes, [10] RPMB errors, [11] SHM bridge (0 none, 1 bridges made),
 // [12] firmware waits (250 ms each, the file missing or unreadable once the Data addon is in place), [13] wait-queue sleeps,
-// [14] requests, [15] ms of the last token
-volatile uint32_t native_devauth_stats[16];
+// [14] requests, [15] ms of the last token, [16] the last error of a ShengUfs RPMB call (its IOReturn, or -ENXIO without ShengUfs),
+// [17] the call that returned it (1 info, 2 SECURITY PROTOCOL OUT, 3 SECURITY PROTOCOL IN), [18] ShengUfs RPMB calls that failed,
+// [19] the RPMB size in 512-byte sectors, kept from the first info call that succeeded (0 before it). BootLog.c writes them all.
+volatile uint32_t native_devauth_stats[20];
 // 250 ms waits for the Data addon before the file is looked for (gpu-addon=1): a boot stuck before the addon counts here, not in [12].
 volatile uint32_t native_devauth_addon_waits;
 }
@@ -183,13 +187,41 @@ int teeSmc(void *, int callbackResponse, uint64_t *type, int64_t *result) {
     *result = static_cast<int64_t>(r.x2);
     return 0;
 }
+// The listener's storage (ShengRpmb.h), on this thread only. A failed ShengUfs call leaves its error and the call in [16] and [17].
+// The RPMB size and frames per command are asked of ShengUfs until it answers once and then kept: they come from the device's
+// descriptors, and the listener asks for them on every READ and WRITE.
+enum RpmbCall : uint32_t {RpmbCallInfo = 1, RpmbCallOut, RpmbCallIn};
+bool gRpmbKnown;
+uint32_t gRpmbSectors, gRpmbRelWr;
+int rpmbResult(RpmbCall call, int rc) {
+    if (rc) {
+        native_devauth_stats[16] = static_cast<uint32_t>(rc);
+        native_devauth_stats[17] = call;
+        native_devauth_stats[18] = native_devauth_stats[18] + 1;
+    }
+    return rc;
+}
+const char *rpmbCallName(uint32_t call) {
+    return call == RpmbCallInfo ? "info" : call == RpmbCallOut ? "out" : call == RpmbCallIn ? "in" : "none";
+}
 int rpmbInfo(void *, uint32_t *sectors512, uint32_t *relWrCount) {
-    if (!native_ufs_rpmb_info || !native_ufs_rpmb_transfer) return -ENXIO;
-    return native_ufs_rpmb_info(sectors512, relWrCount);
+    if (!gRpmbKnown) {
+        if (!native_ufs_rpmb_info || !native_ufs_rpmb_transfer) return rpmbResult(RpmbCallInfo, -ENXIO);
+        uint32_t sectors = 0, rel = 0;
+        const int rc = native_ufs_rpmb_info(&sectors, &rel);
+        if (rc) return rpmbResult(RpmbCallInfo, rc);
+        gRpmbSectors = sectors, gRpmbRelWr = rel, gRpmbKnown = true;
+        native_devauth_stats[19] = sectors;
+        IOLog("sheng devauth: RPMB of %u sectors, %u frames per command\n", sectors, rel);
+    }
+    *sectors512 = gRpmbSectors;
+    *relWrCount = gRpmbRelWr;
+    return 0;
 }
 int rpmbTransfer(void *, int toDevice, void *buf, uint32_t frames) {
-    if (!native_ufs_rpmb_transfer) return -ENXIO;
-    return native_ufs_rpmb_transfer(toDevice, buf, frames);
+    const RpmbCall call = toDevice ? RpmbCallOut : RpmbCallIn;
+    if (!native_ufs_rpmb_transfer) return rpmbResult(call, -ENXIO);
+    return rpmbResult(call, native_ufs_rpmb_transfer(toDevice, buf, frames));
 }
 void sleepMs(void *, uint32_t ms) {IOSleep(ms < kMaxSleepMs ? ms : kMaxSleepMs);}
 
@@ -312,8 +344,10 @@ bool openSession() {
     publish();
     if (rc) {
         sessionFailed(rc);
-        IOLog("sheng devauth: open failed (rc %d, step %u, result %d, scm %d, callbacks %u, waitq %u)\n", rc, unsigned(d.failed_step),
-              d.last_result, d.last_scm, d.qtee.callbacks, native_devauth_stats[13]);
+        IOLog("sheng devauth: open failed (rc %d, step %u, result %d, scm %d, callbacks %u, waitq %u, rpmb inits %u reads %u writes %u "
+              "errors %u, ufs failures %u last %x in %s)\n", rc, unsigned(d.failed_step), d.last_result, d.last_scm, d.qtee.callbacks,
+              native_devauth_stats[13], d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
+              native_devauth_stats[18], native_devauth_stats[16], rpmbCallName(native_devauth_stats[17]));
         return false;
     }
     stage(StOpen);
@@ -349,6 +383,7 @@ int openFirmware(void **file, uint64_t *size) {
     return rc;
 }
 
+// Steps 3 to 5: the file, then the session (header), then the application.
 bool loadApplication() {
     void *file = nullptr;
     uint64_t size = 0;
@@ -357,6 +392,10 @@ bool loadApplication() {
         failed(StepFirmware, rc, 0);
         IOLog("sheng devauth: firmware not readable (error %d, waits %u, addon waits %u)\n", rc, native_devauth_stats[12],
               native_devauth_addon_waits);
+        return false;
+    }
+    if (!openSession()) {
+        sheng_fw_close(file);
         return false;
     }
     // The loader's message (ShengDevauth.c loadFromBuffer) holds its header and four arguments, the whole ELF, the 8-byte name and
@@ -384,13 +423,14 @@ bool loadApplication() {
     if (rc) {
         sessionFailed(rc);
         IOLog("sheng devauth: load failed (rc %d, step %u, result %d, scm %d, ms %u, callbacks %u, rpmb inits %u reads %u writes %u "
-              "errors %u, waitq %u)\n", rc, unsigned(d.failed_step), d.last_result, d.last_scm, ms, d.qtee.callbacks, d.rpmb_stats.inits,
-              d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors, native_devauth_stats[13]);
+              "errors %u, ufs failures %u last %x in %s, waitq %u)\n", rc, unsigned(d.failed_step), d.last_result, d.last_scm, ms,
+              d.qtee.callbacks, d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
+              native_devauth_stats[18], native_devauth_stats[16], rpmbCallName(native_devauth_stats[17]), native_devauth_stats[13]);
         return false;
     }
-    IOLog("sheng devauth: application loaded (ms %u, callbacks %u, rpmb inits %u reads %u writes %u errors %u, waitq %u)\n", ms,
-          d.qtee.callbacks, d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
-          native_devauth_stats[13]);
+    IOLog("sheng devauth: application loaded (ms %u, callbacks %u, rpmb inits %u reads %u writes %u errors %u, ufs failures %u last %x "
+          "in %s, waitq %u)\n", ms, d.qtee.callbacks, d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
+          native_devauth_stats[18], native_devauth_stats[16], rpmbCallName(native_devauth_stats[17]), native_devauth_stats[13]);
     return true;
 }
 
@@ -418,11 +458,15 @@ void serve() {
             IOLog("sheng devauth: token (gen %u, ms %u, callbacks %u, rpmb reads %u writes %u errors %u)\n", r.gen, ms, d.qtee.callbacks,
                   d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors);
         else if (!fatal)
-            IOLog("sheng devauth: token refused (gen %u, rc %d, result %d, ms %u, failures %u)\n", r.gen, rc, d.last_result, ms,
-                  d.token_failures);
+            IOLog("sheng devauth: token refused (gen %u, rc %d, result %d, ms %u, failures %u, rpmb inits %u reads %u writes %u errors %u, "
+                  "ufs failures %u last %x in %s)\n", r.gen, rc, d.last_result, ms, d.token_failures, d.rpmb_stats.inits,
+                  d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors, native_devauth_stats[18], native_devauth_stats[16],
+                  rpmbCallName(native_devauth_stats[17]));
         else
-            IOLog("sheng devauth: token failed, session stopped (gen %u, rc %d, result %d, scm %d, ms %u, waitq %u)\n", r.gen, rc,
-                  d.last_result, d.last_scm, ms, native_devauth_stats[13]);
+            IOLog("sheng devauth: token failed, session stopped (gen %u, rc %d, result %d, scm %d, ms %u, waitq %u, rpmb inits %u reads %u "
+                  "writes %u errors %u, ufs failures %u last %x in %s)\n", r.gen, rc, d.last_result, d.last_scm, ms,
+                  native_devauth_stats[13], d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
+                  native_devauth_stats[18], native_devauth_stats[16], rpmbCallName(native_devauth_stats[17]));
         if (fatal) __atomic_store_n(&gReady, false, __ATOMIC_RELEASE);   // before the callback: no new request to a dead session
         r.done(r.ctx, r.gen, rc, token);
         wipe(token, sizeof token);
@@ -434,7 +478,7 @@ void serve() {
 void devauthThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "devauth");
     stage(StThread);
-    if (probeSmcInvoke() && setUpMemory() && openSession() && loadApplication()) serve();
+    if (probeSmcInvoke() && setUpMemory() && loadApplication()) serve();
     stopped();
 }
 }  // namespace

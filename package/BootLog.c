@@ -164,6 +164,10 @@ extern volatile int32_t native_keyboard_stats[17] __attribute__((weak_import));
 extern volatile int32_t native_keyboard_accel[4] __attribute__((weak_import));
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile int32_t native_keyboard_touch_range[4] __attribute__((weak_import));
+extern volatile uint32_t native_keyboard_auth[8] __attribute__((weak_import));
+// The cover's devauth token service (ShengDevauthProbe.cpp, macOS builds only).
+extern volatile uint32_t native_devauth_stats[20] __attribute__((weak_import));
+extern volatile uint32_t native_devauth_addon_waits __attribute__((weak_import));
 #include "Wn8030.h"
 extern struct wn8030_census native_keyboard_census __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
@@ -844,7 +848,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // Keyboard cover (KeyboardProbe.cpp): stage (7 serving, negative the failed step) and its detail, engine protocol and clock, boot ROM
   // states, image load ms, controller interrupts, frames, keyboard/consumer/touchpad reports, attach state, hall state, input enabled,
-  // I2C failures and the last error, engine interrupts, commands, authentication requests; then the HID device (KeyboardCover.cpp):
+  // I2C failures and the last error, engine interrupts, commands, authentication frames (0x24, 0x31, 0x32) | other frames << 16; then
+  // the HID device (KeyboardCover.cpp):
   // starts, reports, failed reports, outputs, feature reads, last failure; the cover's accelerometer; the touchpad's raw coordinate range.
   if (&native_keyboard_stats) {
     char row[240];
@@ -862,6 +867,29 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     if (n > 0 && (size_t)n < sizeof row && &native_keyboard_touch_range)
       snprintf(row + n, sizeof row - (size_t)n, " tp=x%d-%d,y%d-%d", native_keyboard_touch_range[0], native_keyboard_touch_range[1],
                native_keyboard_touch_range[2], native_keyboard_touch_range[3]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // The cover's authentication rounds (KeyboardProbe.cpp native_keyboard_auth): requests (0x24), requests left unanswered, rounds
+  // started, tokens sent, rounds timed out, stale tokens, the gen of the last authentication and its ms from request to token.
+  if (&native_keyboard_auth) {
+    char row[160];
+    snprintf(row, sizeof row, "KA req=%u unans=%u rounds=%u done=%u tmo=%u stale=%u gen=%u ms=%u", native_keyboard_auth[0],
+             native_keyboard_auth[1], native_keyboard_auth[2], native_keyboard_auth[3], native_keyboard_auth[4], native_keyboard_auth[5],
+             native_keyboard_auth[6], native_keyboard_auth[7]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // The devauth token service (ShengDevauthProbe.cpp native_devauth_stats): stage (hex, 0x80 once stopped), the failed step, its result
+  // and SCM error, tokens and token failures, QTEE callbacks, RPMB inits/reads/writes/errors, SHM bridge, firmware waits, Data addon
+  // waits, wait-queue sleeps, requests, ms of the last token; ShengUfs RPMB calls that failed, the last one's error (hex) and call
+  // (1 info, 2 out, 3 in); the RPMB size in 512-byte sectors (0 until known).
+  if (&native_devauth_stats) {
+    char row[320];
+    snprintf(row, sizeof row, "DV st=%x fail=%u/%d/%d tok=%u/%u cb=%u rpmb=%u/%u/%u/%u br=%u fw=%u addon=%u wq=%u req=%u ms=%u ufs=%u/%x/%u "
+             "sect=%u", native_devauth_stats[0], native_devauth_stats[1], (int)native_devauth_stats[2], (int)native_devauth_stats[3],
+             native_devauth_stats[4], native_devauth_stats[5], native_devauth_stats[6], native_devauth_stats[7], native_devauth_stats[8],
+             native_devauth_stats[9], native_devauth_stats[10], native_devauth_stats[11], native_devauth_stats[12],
+             &native_devauth_addon_waits ? native_devauth_addon_waits : 0u, native_devauth_stats[13], native_devauth_stats[14],
+             native_devauth_stats[15], native_devauth_stats[18], native_devauth_stats[16], native_devauth_stats[17], native_devauth_stats[19]);
     at = put(out, at, cap, row, sizeof row);
   }
   // The cover touchpad's reports by what they carried (Wn8030.c native_keyboard_census): all, nothing touching, confident contacts
