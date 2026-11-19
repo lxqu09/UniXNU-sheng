@@ -436,8 +436,12 @@ extern "C" {volatile uint32_t native_touch_doze[4];}
 // [5] frames processed, then microseconds in [6] peeks, [7] full reads, [8] processing and publishing.
 extern "C" {volatile uint32_t native_touch_cost[9];}
 // The frame filter: [0] stylus frames dropped (data type 0x1d, never fed to the touch core), [1] reference rebuilds on the first frame after the lid
-// opened, [2] reference rebuilds after sixty abnormal frames (far off the reference, or all 12 slots taken), [3] frames skipped while the lid is closed.
-extern "C" {volatile uint32_t native_touch_filter[4];}
+// opened, [2] reference rebuilds after sixty abnormal frames (far off the reference, or all 12 slots taken), [3] frames skipped while the lid is closed,
+// [4] stylus frames among those skipped while the lid is closed.
+extern "C" {volatile uint32_t native_touch_filter[5];}
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+static const nvt_contact kNoContacts[1] = {};   // publish(0, ...) reads no contact
+#endif
 static inline uint64_t touchTicks() {return mach_absolute_time();}
 static inline void touchCostAdd(unsigned slot, uint64_t from) {
     uint64_t ns = 0;
@@ -698,6 +702,7 @@ static void takeDiagSnapshot(const nvt_touch_core &core, const int16_t *matrix, 
     shot.abnormal_frames = core.abnormal_frames;
     shot.stylus_frames = native_touch_filter[0];
     shot.lid_skipped = native_touch_filter[3];
+    shot.lid_stylus = native_touch_filter[4];
     for (unsigned q = 0; q < NVT_SLOTS; ++q) {
         const nvt_slot &slot = core.slots[q];
         shot.slots[q].tracking_id = slot.active ? slot.tracking_id : 0;
@@ -908,8 +913,8 @@ static void touchThread(void *, wait_result_t) {
 #endif
         unsigned tick = 0, rowTick = 0;
         s->mn = 0; s->mx = 0;
-        // The firmware may not pulse GPIO25 in its idle (doze) mode, so the trigger is the frame counter: a peek of the header window (NVT_THP_PEEK_LEN bytes) of the
-        // THP header every few milliseconds (cheap), and a full 5 KB read only for a new, valid touch frame. The interrupt line
+        // The firmware may not pulse GPIO25 in its idle (doze) mode, so the trigger is the frame counter: a peek of the first NVT_THP_PEEK_LEN bytes
+        // every few milliseconds (cheap), and a full 5 KB read only for a new, valid touch frame. The interrupt line
         // is still sampled and counted.
         // Event driven (int-189): the controller pulses its interrupt line (GPIO 25, rising edge, devicetree novatek,irq-gpio flags 0x2001) for every
         // frame, the TLMM raises its summary interrupt (SPI 208), the handler acknowledges it and wakes this thread, which then reads the frame. Nothing
@@ -921,6 +926,7 @@ static void touchThread(void *, wait_result_t) {
         uint64_t dozeAfter = 0, lastContact = mach_absolute_time(), lastWake = lastContact;
         nanoseconds_to_absolutetime(3000000000ull, &dozeAfter);
         bool dozeAsked = false;
+        uint64_t lastDozeAsk = 0;
         const bool irqArmed = !pollOnly && armTouchIrq(*s);
         armSpiEngineIrq(*s);
         uint32_t seen = gTouchIrqEvents;
@@ -962,13 +968,17 @@ static void touchThread(void *, wait_result_t) {
                     switch (touch_lid_feed_step(&lidFeed, closed)) {
                     case TouchLidLift: {
                         lastCounter = nvt_peek_counter(pk);
-                        struct nvt_contact none[NVT_SLOTS];
-                        publish(0, none);   // the lid gate turns the first of these into one release
+                        publish(0, kNoContacts);   // the lid gate turns the first of these into one release
                         native_touch_contacts = 0;
                         native_touch_filter[3] = native_touch_filter[3] + 1;
+                        if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) native_touch_filter[4] = native_touch_filter[4] + 1;
                         break;
                     }
-                    case TouchLidSkip: lastCounter = nvt_peek_counter(pk); native_touch_filter[3] = native_touch_filter[3] + 1; break;
+                    case TouchLidSkip:
+                        lastCounter = nvt_peek_counter(pk);
+                        native_touch_filter[3] = native_touch_filter[3] + 1;
+                        if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) native_touch_filter[4] = native_touch_filter[4] + 1;
+                        break;
                     case TouchLidRebuild:
                         nvt_touch_rebuild(s->core, NVT_REBUILD_LID);
                         native_touch_filter[1] = native_touch_filter[1] + 1;
@@ -1011,8 +1021,9 @@ static void touchThread(void *, wait_result_t) {
                 const int n = nvt_touch_process(s->core, matrix, type, out, NVT_SLOTS);
                 if (s->core->rebuilds[NVT_REBUILD_HEAL] != healed) {
                     native_touch_filter[2] = static_cast<uint32_t>(s->core->rebuilds[NVT_REBUILD_HEAL]);
-                    IOLog("sheng touch: reference rebuilt, %u frames far off the panel (lid %u, heal %u, stylus frames %u)\n",
-                          (unsigned)NVT_HEAL_FRAMES, native_touch_filter[1], native_touch_filter[2], native_touch_filter[0]);
+                    if (native_touch_filter[2] <= 3 || (native_touch_filter[2] & 63) == 0)   // the first three, then every 64th
+                        IOLog("sheng touch: reference rebuilt, %u frames far off the panel (lid %u, heal %u, stylus frames %u)\n",
+                              (unsigned)NVT_HEAL_FRAMES, native_touch_filter[1], native_touch_filter[2], native_touch_filter[0]);
                 }
                 native_touch_jitter[0] = static_cast<uint32_t>(s->core->jitter_frames);
                 native_touch_jitter[1] = static_cast<uint32_t>(s->core->jitter_sum);
@@ -1072,10 +1083,18 @@ static void touchThread(void *, wait_result_t) {
                 if (dozeAsked) {
                     native_touch_doze[2] = native_touch_doze[2] + 1;
                 } else if (now - lastContact >= dozeAfter && !gScriptedDown) {
-                    dozeAsked = true;
+                    dozeAsked = true; lastDozeAsk = now;
                     native_touch_doze[0] = native_touch_doze[0] + 1; native_touch_doze[2] = 0;
                     if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
                 }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                // Closed-lid frames are never processed, so the request above is made once; keep asking while the cover keeps the controller streaming.
+                if (lidFeed.lifted && now - lastDozeAsk >= dozeAfter) {
+                    lastDozeAsk = now;
+                    native_touch_doze[0] = native_touch_doze[0] + 1;
+                    if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
+                }
+#endif
             }
             if (!irqArmed) IOSleep(pollOnly ? 2 : 10);   // fallback / diagnosis only
         }
