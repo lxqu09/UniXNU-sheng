@@ -544,6 +544,7 @@ extern void sheng_battery_probe(void);
 extern void sheng_audio_probe(void);
 extern void sheng_buttons_probe(void);
 extern void sheng_backlight_probe(void);
+extern "C" void sheng_devauth_probe(void) __attribute__((weak_import));   // macOS builds only (ShengDevauthProbe.cpp), keyboard=1
 extern "C" void sheng_keyboard_probe(void) __attribute__((weak_import));
 extern "C" void sheng_sleep_probe(void) __attribute__((weak_import));
 extern "C" void sheng_dpu_probe(void);
@@ -642,6 +643,7 @@ void native_legacy_display_late_probe(void) {
     sheng_audio_probe();
     sheng_buttons_probe();
     sheng_backlight_probe();
+    if (sheng_devauth_probe) sheng_devauth_probe();
     if (sheng_keyboard_probe) sheng_keyboard_probe();
     if (sheng_sleep_probe) sheng_sleep_probe();
     sheng_dpu_probe();

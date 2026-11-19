@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The keyboard cover's offline token from the tablet's own devauth trusted application (boot arguments keyboard=1 and keyboard-auth,
+// default 1): the kernel side of ShengDevauth.h. One kernel thread, "devauth", owns every secure world call, the shared memory, the
+// firmware file and the session, in order:
+//   1  SMCINVOKE: an invocation without buffers tells whether QTEE knows the call (x0 -1, QCOM_SCM_ERROR: it does not; any other
+//      answer, a parameter error included, says it does)
+//   2  shared memory: the inbound (256 KiB) and outbound (16 KiB) message buffers and the RPMB listener's memory (24 KiB), physically
+//      contiguous and page aligned, below 4 GiB when the allocator can; where the SHM bridge is available and enables, each buffer
+//      gets a bridge (otherwise QTEE takes plain physical addresses)
+//   3  the session: the kernel's client env and the RPMB listener (0x2000) registered with its memory
+//   4  devauth.mbn from the Data addon (kDevauthFirmware): once the addon's files are written (gpu-addon=1), opened every 250 ms for
+//      up to 120 s
+//   5  the application loaded from a heap copy of the file (the loader's message copies it into the inbound buffer)
+//   6  serving: one request slot (a newer request replaces one not yet started); each request is one 0x2020 command, answered through
+//      the caller's callback on this thread
+// Secure world calls as Linux qcom_scm-smc.c makes them: x0 1 (INTERRUPTED) resumes in its session (x6), -12 (busy) retries after
+// 30 ms, at most 20 times. x0 2 (WAITQ_SLEEP) would wait for the SCM wait-queue interrupt, which the SM8550 devicetree does not wire:
+// the call is resumed with WAITQ_RESUME after 10 ms instead, and a call still asleep after 5 s fails. All three buffers are cleaned
+// and invalidated to the point of coherency before and after every SMC of the session. Once a secure world call has seen the buffers
+// they are never freed. No other thread makes a secure world call, reads the file or touches RPMB for this session; the slot's lock
+// is never held across one. The log has stages, result codes and counters only: never the cover's UID, its challenge or a token.
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <kern/thread.h>
+#include <kern/clock.h>
+#include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <string.h>
+extern "C" {
+#include "QcomScm.h"
+#include "QcomTeeMsg.h"
+#include "ShengRpmb.h"
+#include "ShengDevauth.h"
+int sheng_fw_open(const char *path, void **handle, uint64_t *size);
+int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
+void sheng_fw_close(void *handle);
+// drivers/ShengUfs (NativeUfs.cpp): the RPMB well-known LUN, whose errors never quarantine the host. to_device 1 only reads buf.
+int native_ufs_rpmb_info(uint32_t *sectors512, uint32_t *rel_wr_count) __attribute__((weak_import));
+int native_ufs_rpmb_transfer(int to_device, void *buf, uint32_t frames) __attribute__((weak_import));
+// The xnu addon mount (gpu-addon=1) writes the Data addon's files below /private/var/ngpu before it sets this to 1.
+extern volatile int native_gpu_addon_stage __attribute__((weak_import));
+// [0] stage reached (1 thread, 2 SMCINVOKE answered, 3 shared memory, 4 client env and listener, 5 firmware read, 6 application
+// loaded, serving), plus 0x80 once the thread has stopped; [1] the step that failed last (1 QTEE does not know SMCINVOKE, 2 SHM
+// bridge, 3 memory, 4 firmware, 5 thread, 10 + ShengDevauth's failed_step: 11 client env, 12 listener service, 13 register,
+// 14 loader, 15 load, 16 token; a refused token leaves the thread serving), [2] its result, [3] its SCM error, [4] tokens, [5] token
+// failures, [6] callbacks, [7] RPMB inits, [8] reads, [9] writes, [10] RPMB errors, [11] SHM bridge (0 none, 1 bridges made),
+// [12] firmware waits (250 ms each), [13] wait-queue sleeps, [14] requests, [15] ms of the last token
+volatile uint32_t native_devauth_stats[16];
+}
+
+namespace {
+const char kDevauthFirmware[] = "/private/var/ngpu/firmware/qcom/sm8550/sheng/devauth.mbn";
+
+constexpr uint32_t kInSize = 256 * 1024, kOutSize = 16 * 1024, kRpmbSize = 24 * 1024;
+constexpr uint64_t kMasks[2] = {0xfffff000ull, 0xfffffffff000ull};   // below 4 GiB first
+constexpr uint32_t kSvcInfo = 0x06, kInfoIsCallAvail = 0x01, kSvcMp = 0x0c, kMpBridgeEnable = 0x1c, kMpBridgeCreate = 0x1e;
+constexpr uint32_t kSvcSmcInvoke = 0x06, kSmcInvokeCbRsp = 0x01, kSmcInvokeInvoke = 0x02, kSvcWaitq = 0x24, kWaitqResume = 0x02;
+constexpr int64_t kScmError = -1, kScmWaitqSleep = 2;
+constexpr uint64_t kBridgeRw = 6, kBridgeOneVm = 1u << 9, kVmidHlos = 3, kBridgeNotSupported = 4;
+constexpr unsigned kBusyTries = 20, kMaxResumes = 100000, kWaitqLimitMs = 5000, kWaitqPauseMs = 10;
+constexpr unsigned kFirmwarePauseMs = 250, kFirmwareTries = 120 * 1000 / kFirmwarePauseMs;
+constexpr uint32_t kMaxSleepMs = 1000;   // a primordial SLEEP longer than this sleeps this long
+
+enum Stage : uint32_t {StThread = 1, StSmcInvoke, StMemory, StOpen, StFirmware, StServing, StStopped = 0x80};
+enum Step : uint32_t {StepSmcInvoke = 1, StepBridge, StepMemory, StepFirmware, StepThread, StepSession = 10};
+
+uint64_t nowMs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
+void stage(uint32_t s) {native_devauth_stats[0] = s;}
+void stopped() {native_devauth_stats[0] = native_devauth_stats[0] | StStopped;}
+void failed(uint32_t step, int32_t result, int32_t scm) {
+    native_devauth_stats[1] = step;
+    native_devauth_stats[2] = static_cast<uint32_t>(result);
+    native_devauth_stats[3] = static_cast<uint32_t>(scm);
+}
+
+void cleanToPoc(const void *start, size_t length) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const uintptr_t line = static_cast<uintptr_t>(4) << ((ctr >> 16) & 15);
+    for (uintptr_t a = reinterpret_cast<uintptr_t>(start) & ~(line - 1); a < reinterpret_cast<uintptr_t>(start) + length; a += line)
+        __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+// ---- secure world calls ----
+struct Smc {int64_t x0; uint64_t x1, x2;};
+// One call; an interrupted one resumes in its session (x0 1, x6), with the same arguments.
+Smc smcOnce(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    uint64_t session = 0;
+    for (unsigned resumes = 0;;) {
+        register uint64_t x0 __asm__("x0") = function, x1 __asm__("x1") = a1, x2 __asm__("x2") = a2, x3 __asm__("x3") = a3,
+                          x4 __asm__("x4") = a4, x5 __asm__("x5") = a5, x6 __asm__("x6") = session, x7 __asm__("x7") = 0;
+        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
+                         :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+        if (static_cast<int64_t>(x0) != QCOM_SCM_INTERRUPTED || ++resumes > kMaxResumes) return {static_cast<int64_t>(x0), x1, x2};
+        function = QCOM_SCM_INTERRUPTED;
+        session = x6;
+    }
+}
+// With the busy retries and the wait-queue sleeps: WAITQ_SLEEP gives the call's context in x2, resumed after a pause; after 5 s the
+// call comes back still asleep (x0 2).
+Smc scm(uint32_t function, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    Smc r = {kScmError, 0, 0};
+    for (unsigned busy = 0; busy < kBusyTries; ++busy) {
+        r = smcOnce(function, a1, a2, a3, a4, a5);
+        const uint64_t began = nowMs();
+        while (r.x0 == kScmWaitqSleep && nowMs() - began < kWaitqLimitMs) {
+            native_devauth_stats[13] = native_devauth_stats[13] + 1;
+            IOSleep(kWaitqPauseMs);
+            r = smcOnce(qcom_scm_fn_call(0, QCOM_SCM_OWNER_SIP, kSvcWaitq, kWaitqResume), qcom_scm_args(1, 0, 0, 0), r.x2 & 0xffffffffu,
+                        0, 0, 0);
+        }
+        if (r.x0 != QCOM_SCM_V2_EBUSY) break;
+        IOSleep(30);
+    }
+    return r;
+}
+Smc invoke(uint64_t inPa, uint64_t inSize, uint64_t outPa, uint64_t outSize) {
+    return scm(qcom_scm_fn_call(0, QCOM_SCM_OWNER_TRUSTED_OS, kSvcSmcInvoke, kSmcInvokeInvoke),
+               qcom_scm_args4(4, QCOM_SCM_RW, QCOM_SCM_VAL, QCOM_SCM_RW, QCOM_SCM_VAL), inPa, inSize, outPa, outSize);
+}
+
+// ---- shared memory ----
+struct Shm {IOBufferMemoryDescriptor *memory; uint8_t *va; uint64_t pa; uint32_t size;};
+Shm gIn, gOut, gRpmb;
+bool allocate(Shm &s, uint32_t size) {
+    for (uint64_t mask : kMasks) {
+        IOBufferMemoryDescriptor *m = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+            (IOOptionBits)kIODirectionInOut | (IOOptionBits)kIOMemoryPhysicallyContiguous, size, mask);
+        if (!m) continue;
+        if (m->prepare() != kIOReturnSuccess) {m->release(); continue;}
+        IOByteCount length = 0;
+        const addr64_t pa = m->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
+        uint8_t *va = static_cast<uint8_t *>(m->getBytesNoCopy());
+        if (!pa || (pa & 0xfff) || length < size || !va) {m->complete(); m->release(); continue;}
+        bzero(va, size);
+        cleanToPoc(va, size);
+        s = {m, va, pa, size};
+        return true;
+    }
+    return false;
+}
+void release(Shm &s) {
+    if (s.memory) {s.memory->complete(); s.memory->release();}
+    s = {};
+}
+void cleanAll() {
+    cleanToPoc(gIn.va, gIn.size);
+    cleanToPoc(gOut.va, gOut.size);
+    cleanToPoc(gRpmb.va, gRpmb.size);
+}
+
+// ---- the session's transport and storage ----
+sheng_devauth gDevauth;
+// qtee_session.smc: INVOKE (in and out) or CB_RSP (out), between the cache maintenance of all three buffers.
+int teeSmc(void *, int callbackResponse, uint64_t *type, int64_t *result) {
+    cleanAll();
+    const Smc r = callbackResponse
+        ? scm(qcom_scm_fn_call(0, QCOM_SCM_OWNER_TRUSTED_OS, kSvcSmcInvoke, kSmcInvokeCbRsp), qcom_scm_args4(2, QCOM_SCM_RW, QCOM_SCM_VAL, 0, 0),
+              gOut.pa, gOut.size, 0, 0)
+        : invoke(gIn.pa, gIn.size, gOut.pa, gOut.size);
+    cleanAll();
+    if (r.x0 == kScmWaitqSleep) return -ETIMEDOUT;
+    if (r.x0) return r.x0 < 0 && r.x0 >= INT32_MIN ? static_cast<int>(r.x0) : -EIO;
+    *type = r.x1;
+    *result = static_cast<int64_t>(r.x2);
+    return 0;
+}
+int rpmbInfo(void *, uint32_t *sectors512, uint32_t *relWrCount) {
+    if (!native_ufs_rpmb_info || !native_ufs_rpmb_transfer) return -ENXIO;
+    return native_ufs_rpmb_info(sectors512, relWrCount);
+}
+int rpmbTransfer(void *, int toDevice, void *buf, uint32_t frames) {
+    if (!native_ufs_rpmb_transfer) return -ENXIO;
+    return native_ufs_rpmb_transfer(toDevice, buf, frames);
+}
+void sleepMs(void *, uint32_t ms) {IOSleep(ms < kMaxSleepMs ? ms : kMaxSleepMs);}
+
+void publish() {
+    const sheng_devauth &d = gDevauth;
+    native_devauth_stats[4] = d.tokens;
+    native_devauth_stats[5] = d.token_failures;
+    native_devauth_stats[6] = d.qtee.callbacks;
+    native_devauth_stats[7] = d.rpmb_stats.inits;
+    native_devauth_stats[8] = d.rpmb_stats.reads;
+    native_devauth_stats[9] = d.rpmb_stats.writes;
+    native_devauth_stats[10] = d.rpmb_stats.errors;
+}
+// A step of ShengDevauth returned rc: its own failure record, or (-22, nothing sent) the code alone.
+void sessionFailed(int rc) {
+    const sheng_devauth &d = gDevauth;
+    if (rc == -5 && d.failed_step) failed(StepSession + d.failed_step, d.last_result, d.last_scm);
+    else failed(StepSession, rc, 0);
+}
+
+// ---- the request slot ----
+using Done = void (*)(void *ctx, uint32_t gen, int status, const uint8_t token[16]);
+struct Request {uint32_t gen; uint8_t uid[16], challenge[16]; Done done; void *ctx;};
+IOSimpleLock *gLock;       // set once by sheng_devauth_probe before the thread starts
+Request gSlot;             // under gLock
+bool gFull;                // under gLock; also the event the thread sleeps on
+bool gReady;               // written under gLock, read atomically
+
+// Takes the request in the slot, or sleeps until one is submitted (false: look again).
+bool take(Request &r) {
+    IOSimpleLockLock(gLock);
+    const bool full = gFull;
+    if (full) {r = gSlot; bzero(&gSlot, sizeof gSlot); gFull = false;}
+    else assert_wait((event_t)&gFull, THREAD_UNINT);
+    IOSimpleLockUnlock(gLock);
+    if (!full) thread_block(THREAD_CONTINUE_NULL);
+    return full;
+}
+// No more requests: a request still queued is answered with status.
+void stopTaking(int status) {
+    Request r = {};
+    IOSimpleLockLock(gLock);
+    __atomic_store_n(&gReady, false, __ATOMIC_RELEASE);
+    const bool full = gFull;
+    if (full) {r = gSlot; bzero(&gSlot, sizeof gSlot); gFull = false;}
+    IOSimpleLockUnlock(gLock);
+    if (!full) return;
+    const uint8_t none[16] = {};
+    r.done(r.ctx, r.gen, status, none);
+    bzero(&r, sizeof r);
+}
+
+// ---- the thread's steps ----
+bool probeSmcInvoke() {
+    const Smc r = invoke(0, 0, 0, 0);
+    if (static_cast<int32_t>(r.x0) == kScmError) {
+        failed(StepSmcInvoke, 0, static_cast<int32_t>(r.x0));
+        IOLog("sheng devauth: QTEE does not know SMCINVOKE (scm %d)\n", static_cast<int>(r.x0));
+        return false;
+    }
+    stage(StSmcInvoke);
+    IOLog("sheng devauth: SMCINVOKE answered (scm %d, type %llu, result %lld)\n", static_cast<int>(r.x0),
+          static_cast<unsigned long long>(r.x1), static_cast<long long>(r.x2));
+    return true;
+}
+
+bool setUpMemory() {
+    if (!allocate(gIn, kInSize) || !allocate(gOut, kOutSize) || !allocate(gRpmb, kRpmbSize)) {
+        release(gIn); release(gOut); release(gRpmb);   // no secure world call has seen them
+        failed(StepMemory, -ENOMEM, 0);
+        IOLog("sheng devauth: shared memory not allocated (in %u, out %u, rpmb %u bytes)\n", kInSize, kOutSize, kRpmbSize);
+        return false;
+    }
+    // SHM bridge, as Linux qcom_tzmem: bridges only when the enable call is available and returns 0 (4: not supported).
+    const Smc avail = scm(qcom_scm_fn_call(1, QCOM_SCM_OWNER_SIP, kSvcInfo, kInfoIsCallAvail), qcom_scm_args(1, 0, 0, 0),
+                          static_cast<uint64_t>(QCOM_SCM_OWNER_SIP) << 24 | kSvcMp << 8 | kMpBridgeEnable, 0, 0, 0);
+    Smc enable = {0, 0, 0};
+    bool bridge = false;
+    if (!avail.x0 && avail.x1) {
+        enable = scm(qcom_scm_fn_call(0, QCOM_SCM_OWNER_SIP, kSvcMp, kMpBridgeEnable), 0, 0, 0, 0, 0);
+        bridge = !enable.x0 && !enable.x1;
+    }
+    Shm *const all[3] = {&gIn, &gOut, &gRpmb};
+    for (unsigned i = 0; bridge && i < 3; ++i) {
+        const Shm &s = *all[i];
+        const Smc r = scm(qcom_scm_fn_call(0, QCOM_SCM_OWNER_SIP, kSvcMp, kMpBridgeCreate), qcom_scm_args4(4, 0, 0, 0, 0),
+                          s.pa | kBridgeRw, s.pa | kBridgeRw, s.size | kBridgeOneVm, kVmidHlos);
+        if (r.x0 || r.x1) {
+            // The buffers stay: the bridges made before this one name them.
+            failed(StepBridge, static_cast<int32_t>(r.x1), static_cast<int32_t>(r.x0));
+            IOLog("sheng devauth: SHM bridge %u not created (scm %d, result %lld)\n", i, static_cast<int>(r.x0),
+                  static_cast<long long>(r.x1));
+            return false;
+        }
+    }
+    native_devauth_stats[11] = bridge ? 1u : 0u;
+    stage(StMemory);
+    IOLog("sheng devauth: shared memory ready (bridge %u; available scm %d value %llu; enable scm %d result %llu%s)\n", bridge ? 1u : 0u,
+          static_cast<int>(avail.x0), static_cast<unsigned long long>(avail.x1), static_cast<int>(enable.x0),
+          static_cast<unsigned long long>(enable.x1), enable.x1 == kBridgeNotSupported ? ", not supported" : "");
+    return true;
+}
+
+bool openSession() {
+    sheng_devauth &d = gDevauth;
+    d.qtee.in = gIn.va, d.qtee.in_size = gIn.size, d.qtee.out = gOut.va, d.qtee.out_size = gOut.size, d.qtee.smc = teeSmc;
+    d.storage.ctx = nullptr, d.storage.info = rpmbInfo, d.storage.transfer = rpmbTransfer;
+    d.rpmb = gRpmb.va, d.rpmb_size = gRpmb.size, d.rpmb_pa = gRpmb.pa;   // the whole page-aligned 24 KiB
+    d.sleep_ms = sleepMs;
+    sheng_devauth_init(&d);
+    const int rc = sheng_devauth_open(&d);
+    publish();
+    if (rc) {
+        sessionFailed(rc);
+        IOLog("sheng devauth: open failed (rc %d, step %u, result %d, scm %d, callbacks %u, waitq %u)\n", rc, unsigned(d.failed_step),
+              d.last_result, d.last_scm, d.qtee.callbacks, native_devauth_stats[13]);
+        return false;
+    }
+    stage(StOpen);
+    IOLog("sheng devauth: client env and RPMB listener open (callbacks %u, waitq %u)\n", d.qtee.callbacks, native_devauth_stats[13]);
+    return true;
+}
+
+// The addon's files are complete once its stage is set; without the addon (or the xnu patch) the file can only be one already there.
+bool addonPending() {
+    unsigned addon = 0;
+    return &native_gpu_addon_stage && PE_parse_boot_argn("gpu-addon", &addon, sizeof addon) && addon == 1 && native_gpu_addon_stage < 1;
+}
+int openFirmware(void **file, uint64_t *size) {
+    int rc = EAGAIN;
+    for (unsigned tries = 0; tries < kFirmwareTries;) {
+        if (!addonPending()) {
+            if (!(rc = sheng_fw_open(kDevauthFirmware, file, size))) return 0;
+            ++tries;
+        }
+        native_devauth_stats[12] = native_devauth_stats[12] + 1;
+        IOSleep(kFirmwarePauseMs);
+    }
+    return rc;
+}
+
+bool loadApplication() {
+    void *file = nullptr;
+    uint64_t size = 0;
+    int rc = openFirmware(&file, &size);
+    if (rc) {
+        failed(StepFirmware, rc, 0);
+        IOLog("sheng devauth: firmware not readable (error %d, waits %u)\n", rc, native_devauth_stats[12]);
+        return false;
+    }
+    // The loader's message (ShengDevauth.c loadFromBuffer) holds its header and four arguments, the whole ELF, the 8-byte name and
+    // the 256-byte dist_name, all inside the inbound buffer.
+    const uint64_t message = ((12 + 8 * 4 + 7) & ~7u) + ((size + 7) & ~7ull) + 8 + 256;
+    uint8_t *elf = nullptr;
+    if (message > kInSize) rc = E2BIG;
+    else if (!(elf = static_cast<uint8_t *>(IOMallocData(static_cast<vm_size_t>(size))))) rc = ENOMEM;
+    else rc = sheng_fw_read(file, 0, elf, static_cast<size_t>(size));
+    sheng_fw_close(file);
+    if (rc) {
+        if (elf) IOFreeData(elf, static_cast<vm_size_t>(size));
+        failed(StepFirmware, rc, 0);
+        IOLog("sheng devauth: firmware not read (error %d, bytes %llu)\n", rc, static_cast<unsigned long long>(size));
+        return false;
+    }
+    stage(StFirmware);
+    IOLog("sheng devauth: firmware read (bytes %u, waits %u)\n", static_cast<uint32_t>(size), native_devauth_stats[12]);
+    const uint64_t began = nowMs();
+    rc = sheng_devauth_load(&gDevauth, elf, static_cast<uint32_t>(size));
+    const uint32_t ms = static_cast<uint32_t>(nowMs() - began);
+    IOFreeData(elf, static_cast<vm_size_t>(size));
+    publish();
+    const sheng_devauth &d = gDevauth;
+    if (rc) {
+        sessionFailed(rc);
+        IOLog("sheng devauth: load failed (rc %d, step %u, result %d, scm %d, ms %u, callbacks %u, rpmb inits %u reads %u writes %u "
+              "errors %u, waitq %u)\n", rc, unsigned(d.failed_step), d.last_result, d.last_scm, ms, d.qtee.callbacks, d.rpmb_stats.inits,
+              d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors, native_devauth_stats[13]);
+        return false;
+    }
+    IOLog("sheng devauth: application loaded (ms %u, callbacks %u, rpmb inits %u reads %u writes %u errors %u, waitq %u)\n", ms,
+          d.qtee.callbacks, d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
+          native_devauth_stats[13]);
+    return true;
+}
+
+void serve() {
+    IOSimpleLockLock(gLock);
+    __atomic_store_n(&gReady, true, __ATOMIC_RELEASE);
+    IOSimpleLockUnlock(gLock);
+    stage(StServing);
+    for (;;) {
+        Request r;
+        if (!take(r)) continue;
+        uint8_t token[16];
+        const uint64_t began = nowMs();
+        const int rc = sheng_devauth_token(&gDevauth, r.uid, r.challenge, token);
+        const uint32_t ms = static_cast<uint32_t>(nowMs() - began);
+        bzero(r.uid, sizeof r.uid);
+        bzero(r.challenge, sizeof r.challenge);
+        native_devauth_stats[15] = ms;
+        publish();
+        const sheng_devauth &d = gDevauth;
+        // Only a failed SMC ends the session (ShengDevauth.h): QTEE's state is then unknown.
+        const bool fatal = d.stage != DevauthLoaded;
+        if (rc) sessionFailed(rc);
+        if (!rc)
+            IOLog("sheng devauth: token (gen %u, ms %u, callbacks %u, rpmb reads %u writes %u errors %u)\n", r.gen, ms, d.qtee.callbacks,
+                  d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors);
+        else if (!fatal)
+            IOLog("sheng devauth: token refused (gen %u, rc %d, result %d, ms %u, failures %u)\n", r.gen, rc, d.last_result, ms,
+                  d.token_failures);
+        else
+            IOLog("sheng devauth: token failed, session stopped (gen %u, rc %d, result %d, scm %d, ms %u, waitq %u)\n", r.gen, rc,
+                  d.last_result, d.last_scm, ms, native_devauth_stats[13]);
+        if (fatal) __atomic_store_n(&gReady, false, __ATOMIC_RELEASE);   // before the callback: no new request to a dead session
+        r.done(r.ctx, r.gen, rc, token);
+        bzero(token, sizeof token);
+        bzero(&r, sizeof r);
+        if (fatal) {stopTaking(rc); return;}
+    }
+}
+
+void devauthThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "devauth");
+    stage(StThread);
+    if (probeSmcInvoke() && setUpMemory() && openSession() && loadApplication()) serve();
+    stopped();
+}
+}  // namespace
+
+extern "C" bool sheng_devauth_ready(void) {return __atomic_load_n(&gReady, __ATOMIC_ACQUIRE);}
+
+extern "C" bool sheng_devauth_submit(uint32_t gen, const uint8_t uid[16], const uint8_t challenge[16],
+                                     void (*done)(void *ctx, uint32_t gen, int status, const uint8_t token[16]), void *ctx) {
+    IOSimpleLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
+    if (!lock || !uid || !challenge || !done) return false;
+    IOSimpleLockLock(lock);
+    const bool taken = __atomic_load_n(&gReady, __ATOMIC_ACQUIRE);
+    if (taken) {
+        gSlot.gen = gen, gSlot.done = done, gSlot.ctx = ctx;
+        memcpy(gSlot.uid, uid, sizeof gSlot.uid);
+        memcpy(gSlot.challenge, challenge, sizeof gSlot.challenge);
+        gFull = true;   // replaces a request the thread has not taken yet
+        native_devauth_stats[14] = native_devauth_stats[14] + 1;
+    }
+    IOSimpleLockUnlock(lock);
+    if (taken) thread_wakeup((event_t)&gFull);
+    return taken;
+}
+
+extern "C" void sheng_devauth_probe(void) {
+    unsigned keyboard = 0, auth = 1;
+    if (!PE_parse_boot_argn("keyboard", &keyboard, sizeof keyboard) || keyboard != 1) return;
+    PE_parse_boot_argn("keyboard-auth", &auth, sizeof auth);
+    if (!auth || __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) return;
+    IOSimpleLock *lock = IOSimpleLockAlloc();
+    if (!lock) {
+        failed(StepThread, -ENOMEM, 0);
+        IOLog("sheng devauth: no lock for the request slot\n");
+        return;
+    }
+    __atomic_store_n(&gLock, lock, __ATOMIC_RELEASE);
+    thread_t thread = nullptr;
+    const kern_return_t kr = kernel_thread_start(devauthThread, nullptr, &thread);
+    if (kr != KERN_SUCCESS) {
+        failed(StepThread, kr, 0);
+        stopped();
+        IOLog("sheng devauth: thread not started (kr %d)\n", kr);
+        return;
+    }
+    thread_deallocate(thread);
+}
