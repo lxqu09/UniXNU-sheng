@@ -163,10 +163,10 @@ static void results_read_back(void)
     CHECK(qtee_read_invoke(f.in, sizeof f.in, a, 4) != 0 && a[2].size == 256);
     put32(f.in, 28, 496), put32(f.in, 32, 16);
     CHECK(qtee_read_invoke(f.in, sizeof f.in, a, 4) == 0 && a[2].size == 16);
-    /* Counts that do not match the arguments. */
+    /* The counts word in the response is not read back, as Linux does: the slots follow args. */
     loader_args(a);
-    put32(f.in, 8, 0x1102);
-    CHECK(qtee_read_invoke(f.in, sizeof f.in, a, 4) != 0);
+    put32(f.in, 8, 0x1102), put32(f.in, 32, 5);
+    CHECK(qtee_read_invoke(f.in, sizeof f.in, a, 4) == 0 && a[2].size == 5);
 
     /* Through the loop, a bad response turns into UNAVAIL. */
     fake_init(&f, loader_step, NULL);
@@ -213,6 +213,12 @@ static int callback_step(struct fake *f, int cb_rsp, uint64_t *type, int64_t *re
     return 0;
 }
 
+/* What dispatch returns and what QTEE must see, as Linux's qcomtee_msg_set_result maps it. */
+static const int32_t dispatch_codes[][2] = {
+    {-12, QTEE_ERR_KMEM}, {-19, QTEE_ERR_DEFUNCT}, {-28, QTEE_ERR_BUSY}, {-16, QTEE_ERR_BUSY}, {-9, QTEE_ERR_UNAVAIL},
+    {-22, QTEE_ERR_UNAVAIL}, {-5, QTEE_ERR_ERROR}, {-1, QTEE_ERR_ERROR}, {9, 9}, {0, 0},
+};
+
 static int32_t callback_dispatch(struct fake *f, struct qtee_callback *cb)
 {
     CHECK(cb->cxt == QTEE_OBJ_LOCAL && cb->op == 0 && cb->n == 3);
@@ -223,9 +229,7 @@ static int32_t callback_dispatch(struct fake *f, struct qtee_callback *cb)
     case 0: memcpy(cb->args[0].buf, mapping, 20); cb->args[2].object = cb->args[1].object; return 0;
     case 1: memcpy(cb->args[0].buf, mapping, 12); cb->args[0].size = 12; cb->args[2].object = 0x80000009u; return 0;
     case 2: cb->args[0].size = 21; return 0;   /* claims more than the room QTEE gave */
-    case 3: return -12;
-    case 4: return -5;
-    default: return 9;
+    default: return dispatch_codes[f->mode - 3][0];
     }
 }
 
@@ -252,14 +256,63 @@ static void callback_round_trip(void)
     CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0);
     CHECK(f.seen[0] == (uint32_t)QTEE_ERR_UNAVAIL && f.seen[1] == 20 && f.seen[2] == 0xdeadbeefu);
 
-    /* Dispatch errors as Linux maps them: -12 to KMEM, other negatives to UNAVAIL, positives as they are. */
-    const int32_t want[3] = {QTEE_ERR_KMEM, QTEE_ERR_UNAVAIL, 9};
-    for (int i = 0; i < 3; ++i) {
+    /* Dispatch results as Linux maps them: each transport error to its QTEE code, others to ERROR, positives as they are. */
+    for (unsigned i = 0; i < sizeof dispatch_codes / sizeof dispatch_codes[0]; ++i) {
         fake_init(&f, callback_step, callback_dispatch);
-        f.mode = 3 + i;
+        f.mode = 3 + (int32_t)i;
         CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0);
-        CHECK(f.seen[0] == (uint32_t)want[i] && f.seen[1] == 20 && f.dispatched == 1);
+        CHECK(f.seen[0] == (uint32_t)dispatch_codes[i][1] && f.seen[1] == 20 && f.dispatched == 1);
     }
+}
+
+/* A callback with an input buffer: IB 10 at 40, OB 20 at 56, OO; the async tail starts at 16 + 8 * 3 + 16 + 24 = 80. */
+static const uint8_t ib_payload[10] = {0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a};
+
+static int ib_callback_step(struct fake *f, int cb_rsp, uint64_t *type, int64_t *result)
+{
+    uint8_t *out = f->out;
+    *result = 0;
+    if (f->calls == 0) {
+        put32(out, 0, 0x55555555u), put32(out, 4, 0x80000003u), put32(out, 8, 4), put32(out, 12, 0x1011);
+        put32(out, 16, 40), put32(out, 20, sizeof ib_payload);
+        put32(out, 24, 56), put32(out, 28, 20);
+        put32(out, 32, 0xdeadbeefu), put32(out, 36, 0);
+        memcpy(out + 40, ib_payload, sizeof ib_payload);
+        memset(out + 56, 0xcc, 24);
+        put32(out, 80, 0x00010002u), put32(out, 84, QTEE_OP_RELEASE), put32(out, 88, 2);
+        put32(out, 92, 0x80000010u), put32(out, 96, 0x80000011u);
+        *type = QTEE_RESULT_CALLBACK;
+        return 0;
+    }
+    CHECK(cb_rsp && f->calls == 1);
+    CHECK(get32(out, 0) == 0 && get32(out, 16) == 40 && get32(out, 20) == sizeof ib_payload);   /* the IB slot stays */
+    CHECK(get32(out, 24) == 56 && get32(out, 28) == 6 && get32(out, 32) == 0x80000004u);         /* OB size, OO id */
+    CHECK(memcmp(out + 40, ib_payload, sizeof ib_payload) == 0 && memcmp(out + 56, "abcdef", 6) == 0);
+    CHECK(all_zero(out + 80, sizeof f->out - 80));
+    *type = 0;
+    return 0;
+}
+
+static int32_t ib_dispatch(struct fake *f, struct qtee_callback *cb)
+{
+    CHECK(cb->cxt == 0x80000003u && cb->op == 4 && cb->n == 3);
+    CHECK(cb->args[0].type == QteeIB && cb->args[0].buf == f->out + 40 && cb->args[0].size == sizeof ib_payload);
+    CHECK(memcmp(cb->args[0].buf, ib_payload, sizeof ib_payload) == 0);
+    CHECK(cb->args[1].type == QteeOB && cb->args[1].buf == f->out + 56 && cb->args[1].size == 20);
+    CHECK(cb->args[2].type == QteeOO);
+    memcpy(cb->args[1].buf, "abcdef", 6);
+    cb->args[1].size = 6;
+    cb->args[2].object = 0x80000004u;
+    return 0;
+}
+
+static void callback_with_input_buffer(void)
+{
+    static struct fake f;
+    int32_t result = -1;
+    fake_init(&f, ib_callback_step, ib_dispatch);
+    CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0);
+    CHECK(f.calls == 2 && f.dispatched == 1 && f.s.callbacks == 1 && f.s.releases == 2);
 }
 
 /* Callbacks the loop answers itself: RELEASE, RETAIN (with transport bits above the op), and anything on an object it does not host. */
@@ -292,7 +345,7 @@ static void release_and_retain_answered_here(void)
     CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0);
     CHECK(f.dispatched == 0 && f.calls == 5 && f.s.callbacks == 4 && f.s.releases == 1);
     CHECK(f.seen[0] == 0 && f.seen[1] == 0);
-    CHECK(f.seen[2] == QTEE_ERR_INVALID && f.seen[3] == QTEE_ERR_INVALID);
+    CHECK(f.seen[2] == (uint32_t)QTEE_ERR_UNAVAIL && f.seen[3] == (uint32_t)QTEE_ERR_UNAVAIL);
 }
 
 static void callback_args_refused(void)
@@ -349,7 +402,7 @@ static void callback_refused_in_the_loop(void)
         fake_init(&f, refused_step, NULL);
         f.mode = mode;
         CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0);
-        CHECK(f.dispatched == 0 && f.s.callbacks == 1 && f.seen[0] == QTEE_ERR_INVALID && f.seen[1] == (mode ? 20u : 0x10u));
+        CHECK(f.dispatched == 0 && f.s.callbacks == 1 && f.seen[0] == (uint32_t)QTEE_ERR_UNAVAIL && f.seen[1] == (mode ? 20u : 0x10u));
     }
 }
 
@@ -421,7 +474,7 @@ static void scm_errors_stop_the_loop(void)
     CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == -5 && f.calls == 2 && f.dispatched == 1);
     /* A QTEE that never stops calling back is cut off. */
     fake_init(&f, retain_forever_step, NULL);
-    CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == -62);
+    CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == QTEE_ERR_TOO_MANY_CALLBACKS);
     CHECK(f.s.callbacks == QTEE_MAX_CALLBACKS && f.calls == QTEE_MAX_CALLBACKS + 1);
     /* Buffers too small for a callback header, or a message that does not fit, never reach the smc. */
     fake_init(&f, error_step, NULL);
@@ -440,6 +493,7 @@ int main(void)
     invoke_layout();
     results_read_back();
     callback_round_trip();
+    callback_with_input_buffer();
     release_and_retain_answered_here();
     callback_args_refused();
     callback_refused_in_the_loop();

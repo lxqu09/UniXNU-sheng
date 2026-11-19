@@ -68,7 +68,7 @@ int qtee_build_invoke(uint8_t *in, uint32_t in_size, uint32_t cxt, uint32_t op, 
 int qtee_read_invoke(const uint8_t *in, uint32_t in_size, struct qtee_arg *args, unsigned n)
 {
     uint32_t counts, word[QTEE_MAX_ARGS][2];   /* each slot is read once: what is checked is what is used */
-    if (!in || encode_counts(args, n, &counts) || INVOKE_HDR + 8u * n > in_size || rd32(in + 8) != counts) return -22;
+    if (!in || encode_counts(args, n, &counts) || INVOKE_HDR + 8u * n > in_size) return -22;
     for (unsigned i = 0; i < n; ++i) {
         word[i][0] = rd32(in + INVOKE_HDR + 8u * i), word[i][1] = rd32(in + INVOKE_HDR + 8u * i + 4);
         if (args[i].type == QteeOB && (word[i][1] > args[i].size || (uint64_t)word[i][0] + word[i][1] > in_size)) return -22;
@@ -168,13 +168,23 @@ unsigned qtee_drain_async(uint8_t *out, uint32_t out_size, int answering_callbac
     return released;
 }
 
-/* QTEE's code for a dispatch result, as Linux maps transport errors. */
-static int32_t callback_result(int32_t r) {return r == -12 ? QTEE_ERR_KMEM : r < 0 ? QTEE_ERR_UNAVAIL : r;}
+/* QTEE's code for a callback result, as Linux's qcomtee_msg_set_result maps it: 0 and positives (user-defined errors) pass, negative
+ * errno values are transport errors. */
+static int32_t callback_result(int32_t r)
+{
+    switch (r) {
+    case -12: return QTEE_ERR_KMEM;                 /* ENOMEM */
+    case -19: return QTEE_ERR_DEFUNCT;              /* ENODEV */
+    case -28: case -16: return QTEE_ERR_BUSY;       /* ENOSPC, EBUSY */
+    case -9: case -22: return QTEE_ERR_UNAVAIL;     /* EBADF, EINVAL */
+    default: return r < 0 ? QTEE_ERR_ERROR : r;
+    }
+}
 
 static void answer_callback(struct qtee_session *s, struct qtee_callback *cb)
 {
     uint32_t cxt = rd32(s->out + 4), op = rd32(s->out + 8) & 0xffff;
-    int32_t r = QTEE_ERR_INVALID;
+    int32_t r = -22;   /* refused as Linux refuses it: EINVAL, which QTEE sees as UNAVAIL */
     if (!(cxt & QTEE_OBJ_LOCAL)) {
         /* NULL or an object QTEE hosts: not ours to run. */
     } else if (op == QTEE_OP_RELEASE || op == QTEE_OP_RETAIN) {
@@ -182,11 +192,11 @@ static void answer_callback(struct qtee_session *s, struct qtee_callback *cb)
         r = 0;
     } else if (qtee_parse_callback(s->out, s->out_size, cb) == 0) {
         cb->cxt = cxt, cb->op = op;   /* the values checked above */
-        r = s->dispatch ? callback_result(s->dispatch(s->ctx, cb)) : QTEE_ERR_UNAVAIL;
-        qtee_finish_callback(s->out, s->out_size, cb, r);
+        r = s->dispatch ? s->dispatch(s->ctx, cb) : -22;
+        qtee_finish_callback(s->out, s->out_size, cb, callback_result(r));
         return;
     }
-    wr32(s->out, (uint32_t)r);
+    wr32(s->out, (uint32_t)callback_result(r));
 }
 
 int qtee_invoke(struct qtee_session *s, uint32_t cxt, uint32_t op, struct qtee_arg *args, unsigned n, int32_t *result)
@@ -205,7 +215,7 @@ int qtee_invoke(struct qtee_session *s, uint32_t cxt, uint32_t op, struct qtee_a
         err = s->smc(s->ctx, answered > 0, &type, &res);
         if (err) return err;
         if (type != QTEE_RESULT_CALLBACK) break;
-        if (answered == QTEE_MAX_CALLBACKS) return -62;
+        if (answered == QTEE_MAX_CALLBACKS) return QTEE_ERR_TOO_MANY_CALLBACKS;
         ++s->callbacks;
         s->releases += qtee_drain_async(s->out, s->out_size, 1);
         answer_callback(s, &cb);

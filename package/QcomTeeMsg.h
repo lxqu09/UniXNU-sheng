@@ -18,18 +18,22 @@
 #define QTEE_RESULT_CALLBACK 3u           /* response type: the out buffer holds a callback request */
 #define QTEE_MAX_ARGS 16u
 #define QTEE_MAX_CALLBACKS 1024u          /* callbacks answered in one invocation before the loop gives up */
+#define QTEE_ERR_TOO_MANY_CALLBACKS (-62) /* qtee_invoke's return after QTEE_MAX_CALLBACKS callbacks */
 /* Results in QTEE's codes, as written back for a callback. */
-#define QTEE_ERR_INVALID 2                /* unsupported or malformed request */
+#define QTEE_ERR_ERROR 1                  /* non-specific error */
+#define QTEE_ERR_DEFUNCT (-90)            /* the object no longer exists */
 #define QTEE_ERR_UNAVAIL (-96)            /* the request could not be processed */
 #define QTEE_ERR_KMEM (-97)               /* out of memory on this side */
+#define QTEE_ERR_BUSY (-99)               /* the object is busy */
 
 enum qtee_arg_type {QteeIB, QteeOB, QteeIO, QteeOO};
 struct qtee_arg {uint8_t type; void *buf; uint32_t size; uint32_t object;};   /* OB: size in = room, out = bytes written; OO: object out */
 
 /* Lays an invocation into in (args ordered IB*, OB*, IO*, OO*; returns 0, or -22 for bad order/count, -7 if it does not fit). */
 int qtee_build_invoke(uint8_t *in, uint32_t in_size, uint32_t cxt, uint32_t op, const struct qtee_arg *args, unsigned n);
-/* After success: copies each OB back (size from the message, never above the room given) and each OO object id. Returns 0, or -22
- * with args untouched when the message does not match args or a buffer lies outside in. */
+/* After success: copies each OB back (size from the message, never above the room given) and each OO object id. The slots are read
+ * in the layout of args; the counts word in the message is not read back. Returns 0, or -22 with args untouched when args are
+ * invalid, an OB size is above its room or a buffer lies outside in. */
 int qtee_read_invoke(const uint8_t *in, uint32_t in_size, struct qtee_arg *args, unsigned n);
 
 /* A callback request in out: validates counts and every buffer arg against out_size; fills args (buf points into out). op loses the
@@ -53,10 +57,12 @@ struct qtee_session {
     uint32_t invokes, callbacks, releases;   /* counters; releases counts async releases and RELEASE callbacks */
 };
 /* Invokes cxt.op and answers every callback until QTEE returns; *result is QTEE's result (0 success). Returns 0 or the SCM error.
- * Callbacks on objects without QTEE_OBJ_LOCAL or with bad args are refused with QTEE_ERR_INVALID; RELEASE and RETAIN are answered
- * with 0 here; dispatch's negative results go back as KMEM (-12) or UNAVAIL. A response whose outputs do not fit args sets *result
- * to QTEE_ERR_UNAVAIL. Also returns -22 for a session without buffers, the codes of qtee_build_invoke, and -62 after
- * QTEE_MAX_CALLBACKS callbacks. dispatch must not invoke through the same session: the loop owns its buffers until it returns. */
+ * Callbacks on objects without QTEE_OBJ_LOCAL or with bad args are refused as -22, which goes back as QTEE_ERR_UNAVAIL; RELEASE and
+ * RETAIN are answered with 0 here. dispatch's result goes back as Linux's qcomtee_msg_set_result maps it: 0 and positives as they
+ * are, -12 KMEM, -19 DEFUNCT, -28 and -16 BUSY, -9 and -22 UNAVAIL, any other negative ERROR. A response whose outputs do not fit
+ * args sets *result to QTEE_ERR_UNAVAIL. Also returns -22 for a session without buffers, the codes of qtee_build_invoke, and
+ * QTEE_ERR_TOO_MANY_CALLBACKS after QTEE_MAX_CALLBACKS callbacks: QTEE is then left waiting for a callback response, so the session
+ * must not be used again. dispatch must not invoke through the same session: the loop owns its buffers until it returns. */
 int qtee_invoke(struct qtee_session *s, uint32_t cxt, uint32_t op, struct qtee_arg *args, unsigned n, int32_t *result);
 
 #endif
