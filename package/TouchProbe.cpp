@@ -926,7 +926,9 @@ static void touchThread(void *, wait_result_t) {
         uint64_t dozeAfter = 0, lastContact = mach_absolute_time(), lastWake = lastContact;
         nanoseconds_to_absolutetime(3000000000ull, &dozeAfter);
         bool dozeAsked = false;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         uint64_t lastDozeAsk = 0;
+#endif
         const bool irqArmed = !pollOnly && armTouchIrq(*s);
         armSpiEngineIrq(*s);
         uint32_t seen = gTouchIrqEvents;
@@ -1083,7 +1085,10 @@ static void touchThread(void *, wait_result_t) {
                 if (dozeAsked) {
                     native_touch_doze[2] = native_touch_doze[2] + 1;
                 } else if (now - lastContact >= dozeAfter && !gScriptedDown) {
-                    dozeAsked = true; lastDozeAsk = now;
+                    dozeAsked = true;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                    lastDozeAsk = now;
+#endif
                     native_touch_doze[0] = native_touch_doze[0] + 1; native_touch_doze[2] = 0;
                     if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
                 }
