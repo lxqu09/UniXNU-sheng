@@ -618,7 +618,8 @@ int main(int argc, char **argv)
         uint8_t c[1 + WN8030_COMMAND_BYTES], token[16];
         for (unsigned i = 0; i < 16; ++i) token[i] = (uint8_t)(0xc0 + i);
         const uint8_t head[] = {0x5c, 0x32, 0x00, 0x4f, 0x31, 0x80, 0x38};
-        CHECK(wn8030_auth_init(c) == 67 && memcmp(c, head, sizeof head) == 0 && c[7] == 0x31 && c[8] == 6 && memcmp(c + 9, "MIAUTH", 6) == 0 && c[15] == wn8030_sum8(c + 3, 12) && c[15] == 0x37);   /* the plan says 0x26, but the 12 bytes sum to 0x37 */
+        CHECK(wn8030_auth_init(c) == 67 && memcmp(c, head, sizeof head) == 0 && c[7] == 0x31 && c[8] == 6 &&
+              memcmp(c + 9, "MIAUTH", 6) == 0 && c[15] == wn8030_sum8(c + 3, 12) && c[15] == 0x37);   /* the plain byte sum */
         for (unsigned i = 16; i < 67; ++i) CHECK(c[i] == 0);
         CHECK(wn8030_auth_s3t1(c) == 67 && memcmp(c, head, sizeof head) == 0 && c[7] == 0x32 && c[8] == 20 && c[9] == 0 && c[10] == 0 && c[11] == 0 && c[12] == 2 &&
               memcmp(c + 13, host_challenge, 16) == 0 && c[29] == wn8030_sum8(c + 3, 26));
@@ -703,9 +704,31 @@ int main(int argc, char **argv)
         wn8030_auth_tick(&a, 0xfffffff0u + 5000u);
         CHECK(a.stage == Wn8030AuthIdle && a.timeouts == 2);
         /* a failed token */
+        const uint32_t stale_before = a.stale;
         wn8030_auth_frame(&a, &req, 10, 1); wn8030_auth_frame(&a, &init, 11, 1);
         CHECK(wn8030_auth_frame(&a, &ch, 12, 1) == Wn8030AuthAskToken);
         CHECK(wn8030_auth_token(&a, a.gen, -5, tok, 13) == Wn8030AuthNothing && a.stage == Wn8030AuthIdle);
+        CHECK(a.failed == 1 && a.stale == stale_before);
+        /* a token from an abandoned round is dropped */
+        memset(&a, 0, sizeof a);
+        wn8030_auth_frame(&a, &req, 0, 1); wn8030_auth_frame(&a, &init, 1, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 2, 1) == Wn8030AuthAskToken);
+        const uint32_t g1 = a.gen;
+        wn8030_auth_frame(&a, &req, 3, 1); wn8030_auth_frame(&a, &init, 4, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 5, 1) == Wn8030AuthAskToken && a.gen != g1);
+        CHECK(wn8030_auth_token(&a, g1, 0, tok, 6) == Wn8030AuthNothing && a.stale == 1);
+        CHECK(wn8030_auth_token(&a, a.gen, 0, tok, 7) == Wn8030AuthSendToken);
+        /* the same after a timeout */
+        memset(&a, 0, sizeof a);
+        wn8030_auth_frame(&a, &req, 0, 1); wn8030_auth_frame(&a, &init, 1, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 2, 1) == Wn8030AuthAskToken);
+        const uint32_t g2 = a.gen;
+        wn8030_auth_tick(&a, 2 + 5000);
+        CHECK(a.stage == Wn8030AuthIdle && a.gen != g2);
+        wn8030_auth_frame(&a, &req, 6000, 1); wn8030_auth_frame(&a, &init, 6001, 1);
+        CHECK(wn8030_auth_frame(&a, &ch, 6002, 1) == Wn8030AuthAskToken);
+        CHECK(wn8030_auth_token(&a, g2, 0, tok, 6003) == Wn8030AuthNothing && a.stale == 1);
+        CHECK(wn8030_auth_token(&a, a.gen, 0, tok, 6004) == Wn8030AuthSendToken);
     }
     printf("PASS WN8030: %u checks\n", checks);
     return 0;

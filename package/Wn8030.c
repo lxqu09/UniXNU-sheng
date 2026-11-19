@@ -72,6 +72,7 @@ enum wn8030_auth_action wn8030_auth_frame(struct wn8030_auth *a, const Wn8030Fra
     case Wn8030AuthRequest:
         ++a->requests;
         if (!ready) {++a->unanswered; return Wn8030AuthNothing;}
+        ++a->gen;                                    /* a token still owed to an earlier round is now stale */
         auth_stage(a, Wn8030AuthSentInit, now_ms);   /* from any stage, Done included: an idle cover asks again */
         ++a->rounds;
         return Wn8030AuthSendInit;
@@ -92,7 +93,7 @@ enum wn8030_auth_action wn8030_auth_frame(struct wn8030_auth *a, const Wn8030Fra
 enum wn8030_auth_action wn8030_auth_token(struct wn8030_auth *a, uint32_t gen, int status, const uint8_t token[WN8030_AUTH_BYTES], uint32_t now_ms)
 {
     if (gen != a->gen || a->stage != Wn8030AuthWaitingToken) {++a->stale; return Wn8030AuthNothing;}
-    if (status != 0 || !token) {auth_stage(a, Wn8030AuthIdle, now_ms); return Wn8030AuthNothing;}
+    if (status != 0 || !token) {++a->failed; auth_stage(a, Wn8030AuthIdle, now_ms); return Wn8030AuthNothing;}
     copy16(a->token, token);
     return Wn8030AuthSendToken;
 }
@@ -105,6 +106,7 @@ void wn8030_auth_tick(struct wn8030_auth *a, uint32_t now_ms)
     /* Unsigned: the count may wrap. */
     if (a->stage == Wn8030AuthIdle || a->stage == Wn8030AuthDone || now_ms - a->since_ms < WN8030_AUTH_TIMEOUT_MS) return;
     a->stage = Wn8030AuthIdle;
+    ++a->gen;
     ++a->timeouts;
 }
 

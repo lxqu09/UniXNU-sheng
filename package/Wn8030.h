@@ -101,19 +101,20 @@ uint32_t wn8030_auth_s5t1(uint8_t out[1 + WN8030_COMMAND_BYTES], const uint8_t t
 enum wn8030_auth_stage {Wn8030AuthIdle, Wn8030AuthSentInit, Wn8030AuthSentChallenge, Wn8030AuthWaitingToken, Wn8030AuthDone};
 enum wn8030_auth_action {Wn8030AuthNothing, Wn8030AuthSendInit, Wn8030AuthSendS3t1, Wn8030AuthAskToken, Wn8030AuthSendToken};
 struct wn8030_auth {
-    uint32_t gen;                         /* bumped by wn8030_auth_reset: a token for an older gen is dropped */
+    uint32_t gen;                         /* bumped when a round starts, times out, or the cover goes away: a token for an older gen is dropped */
     uint8_t stage;                        /* enum wn8030_auth_stage */
     uint32_t since_ms;                    /* when the current stage began */
     uint8_t uid[WN8030_AUTH_BYTES], challenge[WN8030_AUTH_BYTES], token[WN8030_AUTH_BYTES];
-    uint32_t requests, unanswered, rounds, done, timeouts, stale;   /* counters for the log and ioreg */
+    uint32_t requests, unanswered, rounds, done, timeouts, stale, failed;   /* counters for the log and ioreg */
 };
 /* One cover frame (kind AuthRequest/AuthInit/AuthChallenge; others return Nothing). ready: the token service can take a request. */
 enum wn8030_auth_action wn8030_auth_frame(struct wn8030_auth *a, const Wn8030Frame *f, uint32_t now_ms, int ready);
 /* The token service answered for gen; returns SendToken (a->token holds it) only for the current gen while WaitingToken and status 0.
- * A token that is not taken for gen or stage counts as stale; a failed one (status not 0) ends the round. */
+ * It keeps returning SendToken until wn8030_auth_sent_token is called (the caller is serial). A token that is not taken for gen or
+ * stage counts as stale; a failed one (status not 0 or no token) counts as failed and ends the round. */
 enum wn8030_auth_action wn8030_auth_token(struct wn8030_auth *a, uint32_t gen, int status, const uint8_t token[WN8030_AUTH_BYTES], uint32_t now_ms);
 void wn8030_auth_sent_token(struct wn8030_auth *a, uint32_t now_ms);   /* stage Done, ++done */
-void wn8030_auth_reset(struct wn8030_auth *a);                          /* detach / link interrupted: ++gen, stage Idle */
+void wn8030_auth_reset(struct wn8030_auth *a);                          /* detach / link interrupted: ++gen, stage Idle; since_ms and the counters stay */
 void wn8030_auth_tick(struct wn8030_auth *a, uint32_t now_ms);         /* a stage other than Idle/Done older than the timeout: Idle, ++timeouts */
 
 /* Checks a RAM image (size, header magic, code inside the file, the header's byte sum of the code); returns 0 and the code size, or a
