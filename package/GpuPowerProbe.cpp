@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "BootLatencyTrace.h"
+#include "ShengScm.h"
 // Default-off, staged read-only observation of the Adreno power and clock state. `gpu-power=<n>`:
 //   1  read GCC GPU branches, GPUCC gdscr/branches, GPU SMMU global space 0 and RBBM_STATUS, each only when the previous stage
 //      showed its prerequisite on (GpuPowerBoard.h); no register is written
@@ -563,21 +564,32 @@ void cpRow(const char *what) {
 }
 // SIP SMC (qcom_scm-smc.c): x0 function, x1 arginfo, x2.. arguments. QCOM_SCM_INTERRUPTED (1) resumes with x0 = 1 and
 // the returned x6 (ARM_SMCCC_QUIRK_QCOM_A6); QCOM_SCM_V2_EBUSY (-12) retries after 30 ms, at most 20 times. WAITQ_SLEEP
-// (2) needs the SCM wait-queue interrupt, which is not wired here, so it is returned to the caller as is.
+// (2) needs the SCM wait-queue interrupt, which is not wired here, so it is returned to the caller as is. A yielding call holds
+// the board's SCM lock (ShengScm.h) from its first SMC through its resumes, dropped for the busy pause; all callers are on the
+// probe thread (gpuStart).
 struct ScmRes {int64_t a0; uint64_t a1; uint32_t ms, resumes;};
 ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1, uint64_t p2, uint64_t p3 = 0) {
     uint64_t first = fn, a6 = 0;
     const uint64_t start = ringNow(nullptr);
+    const bool yielding = sheng_scm_yielding(fn);
     auto done = [&](int64_t a0, uint64_t a1, unsigned resumes) {
+        if (yielding) sheng_scm_unlock();
         return ScmRes{a0, a1, uint32_t((ringNow(nullptr) - start) / 1000), resumes};
     };
+    if (yielding) sheng_scm_lock();
     for (unsigned resume = 0, busy = 0; resume < 10000;) {
         register uint64_t x0 asm("x0") = first, x1 asm("x1") = arginfo, x2 asm("x2") = p0, x3 asm("x3") = p1;
         register uint64_t x4 asm("x4") = p2, x5 asm("x5") = p3, x6 asm("x6") = a6, x7 asm("x7") = 0;
         asm volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
                      :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
         if (x0 == 1) {first = 1; a6 = x6; ++resume; continue;}
-        if (int64_t(x0) == -12 && busy++ < 20) {first = fn; a6 = 0; IOSleep(30); continue;}
+        if (int64_t(x0) == -12 && busy++ < 20) {
+            first = fn; a6 = 0;
+            if (yielding) sheng_scm_unlock();
+            IOSleep(30);
+            if (yielding) sheng_scm_lock();
+            continue;
+        }
         return done(int64_t(x0), x1, resume);
     }
     return done(-1000, 0, 10000);

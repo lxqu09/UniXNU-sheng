@@ -15,7 +15,9 @@
 //      the caller's callback on this thread
 // Secure world calls as Linux qcom_scm-smc.c makes them: x0 1 (INTERRUPTED) resumes in its session (x6), -12 (busy) retries after
 // 30 ms, at most 20 times. x0 2 (WAITQ_SLEEP) would wait for the SCM wait-queue interrupt, which the SM8550 devicetree does not wire:
-// the call is resumed with WAITQ_RESUME after 10 ms instead, and a call still asleep after 5 s fails. All three buffers are cleaned
+// the call is resumed with WAITQ_RESUME after 10 ms instead, and a call still asleep after 5 s fails. A yielding call holds the
+// board's SCM lock (ShengScm.h) through its resumes and wait-queue sleeps, as Linux holds qcom_scm_lock, and drops it for the busy
+// pause; QTEE's callbacks run between two SMCs, without it. All three buffers are cleaned
 // and invalidated to the point of coherency before and after every SMC of the session. Once a secure world call has seen the buffers
 // they are never freed. No other thread makes a secure world call, reads the file or touches RPMB for this session; the slot's lock
 // is never held across one. The log has stages, result codes and counters only: never the cover's UID, its challenge or a token.
@@ -32,6 +34,7 @@ extern "C" {
 #include "QcomTeeMsg.h"
 #include "ShengRpmb.h"
 #include "ShengDevauth.h"
+#include "ShengScm.h"
 int sheng_fw_open(const char *path, void **handle, uint64_t *size);
 int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
@@ -99,10 +102,13 @@ Smc smcOnce(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a
     }
 }
 // With the busy retries and the wait-queue sleeps: WAITQ_SLEEP gives the call's context in x2, resumed after a pause; after 5 s the
-// call comes back still asleep (x0 2).
+// call comes back still asleep (x0 2). A yielding call holds the SCM lock for one attempt: the first SMC, its resumes and its
+// wait-queue sleeps and resumes (Linux __scm_smc_do), never the busy pause. Fast calls take no lock.
 Smc scm(uint32_t function, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     Smc r = {kScmError, 0, 0};
+    const bool yielding = sheng_scm_yielding(function);
     for (unsigned busy = 0; busy < kBusyTries; ++busy) {
+        if (yielding) sheng_scm_lock();
         r = smcOnce(function, a1, a2, a3, a4, a5);
         const uint64_t began = nowMs();
         while (r.x0 == kScmWaitqSleep && nowMs() - began < kWaitqLimitMs) {
@@ -111,6 +117,7 @@ Smc scm(uint32_t function, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
             r = smcOnce(qcom_scm_fn_call(0, QCOM_SCM_OWNER_SIP, kSvcWaitq, kWaitqResume), qcom_scm_args(1, 0, 0, 0), r.x2 & 0xffffffffu,
                         0, 0, 0);
         }
+        if (yielding) sheng_scm_unlock();
         if (r.x0 != QCOM_SCM_V2_EBUSY) break;
         IOSleep(30);
     }
