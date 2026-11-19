@@ -4,7 +4,7 @@
 #include "ShengRpmb.h"
 
 enum {CMD_INIT = 0x101, CMD_READ = 0x102, CMD_WRITE = 0x103, CMD_PARTITION = 0x104};
-enum {RSP_HDR = 20, RW_REQ_HDR = 24, DEV_TYPE_UFS = 9, MAX_CACHED_REQ = 8};
+enum {RSP_HDR = 20, RW_REQ_HDR = 24, DEV_TYPE_UFS = 9, DEV_TYPE_NONE = 0x7fffffff};
 
 static uint32_t get32(const uint8_t *p, uint32_t off) {uint32_t v; memcpy(&v, p + off, 4); return v;}
 static void put32(uint8_t *p, uint32_t off, uint32_t v) {memcpy(p + off, &v, 4);}
@@ -22,7 +22,7 @@ static void init_response(const struct sheng_rpmb_storage *st, uint8_t *buf, str
     put32(buf, 8, (uint32_t)status);
     put32(buf, 12, sectors);
     put32(buf, 16, rel);
-    if (version >= 2) put32(buf, 20, DEV_TYPE_UFS);
+    if (version >= 2) put32(buf, 20, status == 0 ? DEV_TYPE_UFS : DEV_TYPE_NONE);
     stats->last_status = status;
 }
 
@@ -36,62 +36,55 @@ static void rw_response(uint8_t *buf, uint32_t cmd, uint32_t version, int32_t st
     stats->last_status = status;
 }
 
+/* Request frames of a multi-batch READ whose request area overlaps the response data. File scope: the kernel thread's stack is small. */
+static uint8_t req_cache[(SHENG_RPMB_BUF_LEN - RSP_HDR) / SHENG_RPMB_FRAME * SHENG_RPMB_FRAME];
+static const uint8_t read_result_reg[SHENG_RPMB_FRAME] = {[510] = 0x00, [511] = 0x05};
+
 /* READ: the secure world supplies one request frame per batch, back to back at req_buff_offset (as the Linux listener consumes them);
  * each batch is SPO of that frame then SPI of up to rel frames into the response data. */
 static int32_t do_read(const struct sheng_rpmb_storage *st, uint8_t *buf, uint32_t len, uint32_t num, uint32_t off)
 {
     uint32_t sectors, rel;
-    if (num == 0 || st->info(st->ctx, &sectors, &rel) != 0 || rel == 0) return -1;
+    if (num == 0 || off < RW_REQ_HDR || st->info(st->ctx, &sectors, &rel) != 0 || rel == 0) return -1;
     if (num > len / SHENG_RPMB_FRAME) return -1;
     uint32_t batches = num / rel + (num % rel != 0);
     uint64_t req_end = (uint64_t)off + (uint64_t)batches * SHENG_RPMB_FRAME;
     uint64_t rsp_end = (uint64_t)RSP_HDR + (uint64_t)num * SHENG_RPMB_FRAME;
     if (req_end > len || rsp_end > len) return -1;
 
-    /* The response overwrites the request in place; keep the request frames if the regions overlap. */
-    uint8_t cache[MAX_CACHED_REQ * SHENG_RPMB_FRAME];
+    /* The response overwrites the request in place. Within a batch the SPO precedes the SPI, so only later batches' frames are at risk. */
     const uint8_t *req = buf + off;
-    if (off < rsp_end && RSP_HDR < req_end) {
-        if (batches > MAX_CACHED_REQ) return -1;
-        memcpy(cache, req, (size_t)batches * SHENG_RPMB_FRAME);
-        req = cache;
+    if (batches > 1 && off < rsp_end && RSP_HDR < req_end) {
+        if ((size_t)batches * SHENG_RPMB_FRAME > sizeof req_cache) return -1;
+        memcpy(req_cache, req, (size_t)batches * SHENG_RPMB_FRAME);
+        req = req_cache;
     }
 
     uint32_t done = 0;
     for (uint32_t i = 0; i < batches; ++i) {
         uint32_t n = num - done < rel ? num - done : rel;
-        uint8_t frame[SHENG_RPMB_FRAME];
-        memcpy(frame, req + (size_t)i * SHENG_RPMB_FRAME, SHENG_RPMB_FRAME);
-        if (st->transfer(st->ctx, 1, frame, 1) != 0) return -1;
+        if (st->transfer(st->ctx, 1, (void *)(uintptr_t)(req + (size_t)i * SHENG_RPMB_FRAME), 1) != 0) return -1;
         if (st->transfer(st->ctx, 0, buf + RSP_HDR + (size_t)done * SHENG_RPMB_FRAME, n) != 0) return -1;
         done += n;
     }
     return 0;
 }
 
-/* WRITE: per batch SPO of n data frames, SPO of a READ_RESULT_REG frame, SPI of the result frame (copied into the response). */
+/* WRITE: per batch SPO of n data frames, SPO of a READ_RESULT_REG frame, SPI of the result frame straight into the response. */
 static int32_t do_write(const struct sheng_rpmb_storage *st, uint8_t *buf, uint32_t len, uint32_t num, uint32_t off, uint32_t frames)
 {
     uint32_t sectors, rel;
-    if (num == 0 || frames == 0 || st->info(st->ctx, &sectors, &rel) != 0 || frames > rel) return -1;
+    if (num == 0 || frames == 0 || off < RW_REQ_HDR || st->info(st->ctx, &sectors, &rel) != 0 || frames > rel) return -1;
     if (num > len / SHENG_RPMB_FRAME) return -1;
     if ((uint64_t)off + (uint64_t)num * SHENG_RPMB_FRAME > len || (uint64_t)RSP_HDR + SHENG_RPMB_FRAME > len) return -1;
-
-    uint8_t result[SHENG_RPMB_FRAME];
-    uint32_t done = 0;
-    while (done < num) {
+    /* off >= 24 puts the end of the first batch past the result frame at [20, 532), so a result never overwrites a later batch's frames. */
+    for (uint32_t done = 0; done < num;) {
         uint32_t n = num - done < frames ? num - done : frames;
-        uint8_t rr[SHENG_RPMB_FRAME];
-        memset(rr, 0, sizeof rr);
-        rr[510] = 0x00;
-        rr[511] = 0x05;
         if (st->transfer(st->ctx, 1, buf + off + (size_t)done * SHENG_RPMB_FRAME, n) != 0) return -1;
-        if (st->transfer(st->ctx, 1, rr, 1) != 0) return -1;
-        if (st->transfer(st->ctx, 0, result, 1) != 0) return -1;
+        if (st->transfer(st->ctx, 1, (void *)(uintptr_t)read_result_reg, 1) != 0) return -1;
+        if (st->transfer(st->ctx, 0, buf + RSP_HDR, 1) != 0) return -1;
         done += n;
     }
-    /* Copied last so a result written at the response offset can't clobber data frames still to be sent. */
-    memcpy(buf + RSP_HDR, result, SHENG_RPMB_FRAME);
     return 0;
 }
 
@@ -129,6 +122,7 @@ int sheng_rpmb_dispatch(const struct sheng_rpmb_storage *st, uint8_t *buf, uint3
         return 0;
     default:
         stats->last_cmd = cmd;
+        stats->last_status = -1;
         ++stats->errors;
         return -1;
     }

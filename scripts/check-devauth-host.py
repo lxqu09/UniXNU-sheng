@@ -12,7 +12,7 @@ SOURCES = ['tests/devauth_host.c', 'ShengRpmb.c']
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / 'devauth-host'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-fsanitize=address,undefined',
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-Wframe-larger-than=1024', '-fsanitize=address,undefined',
                     *[str(PACKAGE / s) for s in SOURCES], '-o', str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True)
 sys.stderr.write(result.stderr)

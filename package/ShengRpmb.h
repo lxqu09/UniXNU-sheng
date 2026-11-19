@@ -21,7 +21,8 @@ struct sheng_rpmb_storage {
 struct sheng_rpmb_stats {uint32_t inits, reads, writes, partitions, errors, last_cmd; int32_t last_status;};
 
 /* One listener request at buf[0..len) (request and response in place). Returns 0 (a response was written) or -1 (unknown command,
- * buffer too small); the response status carries storage errors. */
+ * buffer too small); the response status carries storage errors. Not re-entrant: a multi-batch READ keeps its request frames in a
+ * file-scope cache, so only one thread (the devauth thread) may call it. */
 int sheng_rpmb_dispatch(const struct sheng_rpmb_storage *st, uint8_t *buf, uint32_t len, struct sheng_rpmb_stats *stats);
 
 #endif
