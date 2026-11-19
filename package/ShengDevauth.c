@@ -39,9 +39,9 @@ static int32_t primordial(struct sheng_devauth *d, struct qtee_callback *cb)
     case PrimordialMapRegion: {
         /* Only the listener memory maps. As Linux: the mapping info fills the first 20 bytes and the OB keeps the size QTEE gave; the
          * mapping object is the same memory under a fresh id (ENOSPC, which QTEE sees as BUSY, once the ids run out). */
-        if (cb->n != 3 || a[0].type != QteeOB || a[0].size < MAPPING_INFO || a[1].type != QteeIO || !is_listener_memory(d, a[1].object) ||
-            a[2].type != QteeOO) return -22;
-        if (d->next_map >= SHENG_DEVAUTH_MAP_END) return -28;
+        if (cb->n != 3 || a[0].type != QteeOB || a[0].size < MAPPING_INFO || a[1].type != QteeIO ||
+            !is_listener_memory(d, a[1].object) || a[2].type != QteeOO) return -22;
+        if (d->next_map >= SHENG_DEVAUTH_MAP_END) {++d->map_refusals; return -28;}
         uint8_t *info = a[0].buf;
         put_le(info, d->rpmb_pa, 8);
         put_le(info + 8, d->rpmb_size, 8);
@@ -85,8 +85,10 @@ static int32_t devauth_dispatch(void *ctx, struct qtee_callback *cb)
     switch (cb->cxt) {
     case SHENG_DEVAUTH_PRIMORDIAL: return primordial(d, cb);
     case SHENG_DEVAUTH_RPMB_CBO: return listener(d, cb);
-    /* The listener memory, its mapping objects and the probe's objects take only RELEASE and RETAIN, which qtee_invoke answers before dispatch; any other op
-     * on them is refused, as Linux refuses it. So is any op on an object this side does not host. QTEE sees UNAVAIL. */
+    case SHENG_DEVAUTH_PROBE_CBO: return cb->op == ListenerWait ? 0 : -22;   /* waits as the listener does, serves nothing */
+    /* The listener memory, its mapping objects and the probe's memory take only RELEASE and RETAIN, which qtee_invoke answers
+     * before dispatch; any other op on them is refused, as Linux refuses it. So is any op on an object this side does not host.
+     * QTEE sees UNAVAIL. */
     default: return -22;
     }
 }
@@ -99,7 +101,7 @@ void sheng_devauth_init(struct sheng_devauth *d)
     d->stage = DevauthNone, d->failed_step = 0, d->last_result = 0, d->last_scm = 0;
     memset(&d->rpmb_stats, 0, sizeof d->rpmb_stats);
     d->tokens = d->token_failures = 0;
-    d->next_map = SHENG_DEVAUTH_RPMB_MAP;
+    d->next_map = SHENG_DEVAUTH_RPMB_MAP, d->map_refusals = 0;
     d->probe_tried = 0, d->probe_result = 0, d->probe_scm = 0;
 }
 
@@ -137,7 +139,8 @@ static void probe_registration(struct sheng_devauth *d)
     int32_t result = 0;
     if (d->last_scm || !d->last_result) return;
     put_le(id, SHENG_DEVAUTH_PROBE_LISTENER, 4);
-    struct qtee_arg reg[3] = {{QteeIB, id, 4, 0}, {QteeIO, NULL, 0, SHENG_DEVAUTH_PROBE_CBO}, {QteeIO, NULL, 0, SHENG_DEVAUTH_PROBE_MEM}};
+    struct qtee_arg reg[3] = {{QteeIB, id, 4, 0}, {QteeIO, NULL, 0, SHENG_DEVAUTH_PROBE_CBO},
+                              {QteeIO, NULL, 0, SHENG_DEVAUTH_PROBE_MEM}};
     d->probe_scm = qtee_invoke(&d->qtee, d->register_obj, RegisterListener, reg, 3, &result);
     d->probe_result = d->probe_scm ? 0 : result;
     d->probe_tried = 1;

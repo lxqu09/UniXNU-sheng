@@ -237,9 +237,15 @@ void logCallbacks() {
               r.counts, r.ob, r.io, r.oo, r.answer);
     }
 }
-// After each session step: the counters into native_devauth_stats, the new callback records into the log.
+// After each session step: the counters into native_devauth_stats, the new callback records into the log, and one line the first
+// time MAP_REGION was refused for want of mapping ids (they are never reclaimed; ShengDevauth.h).
+bool gMapRefusalLogged;
 void publish() {
     logCallbacks();
+    if (gDevauth.map_refusals && !gMapRefusalLogged) {
+        gMapRefusalLogged = true;
+        IOLog("sheng devauth: mapping ids used up, MAP_REGION refused (refusals %u)\n", gDevauth.map_refusals);
+    }
     const sheng_devauth &d = gDevauth;
     native_devauth_stats[4] = d.tokens;
     native_devauth_stats[5] = d.token_failures;
@@ -365,8 +371,8 @@ bool openSession() {
               native_devauth_stats[18], native_devauth_stats[16], rpmbCallName(native_devauth_stats[17]));
         // QTEE taking the unused id says 0x2000 itself is refused; the same refusal says the registration path is (ShengDevauth.h).
         if (d.probe_tried)
-            IOLog("sheng devauth: probe registration of listener %x: result %d, scm %d\n", SHENG_DEVAUTH_PROBE_LISTENER, d.probe_result,
-                  d.probe_scm);
+            IOLog("sheng devauth: probe registration of listener %x: result %d, scm %d (releases so far %u)\n",
+                  SHENG_DEVAUTH_PROBE_LISTENER, d.probe_result, d.probe_scm, d.qtee.releases);
         return false;
     }
     stage(StOpen);

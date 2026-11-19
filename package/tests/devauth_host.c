@@ -514,7 +514,8 @@ static int fq_smc(void *ctx, int cb_rsp, uint64_t *type, int64_t *result)
         if (fq.invokes >= 6 && fq.callbacks && token_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
     } else {
         CHECK(fq.phase != 0);
-        if (fq.phase == 20 ? map_script(1) : fq.phase >= 10 ? token_script(1) : callback_script(1)) {*type = QTEE_RESULT_CALLBACK; return 0;}
+        const int more = fq.phase == 20 ? map_script(1) : fq.phase >= 10 ? token_script(1) : callback_script(1);
+        if (more) {*type = QTEE_RESULT_CALLBACK; return 0;}
     }
     if (fq.invokes == fq.fail_at) *result = fq.fail_result;
     else if (fq.invokes == 4 && fq.probe_seen) *result = fq.probe_result;
@@ -780,10 +781,12 @@ static void local_objects(void)
     cb.args[1].object = SHENG_DEVAUTH_RPMB_MAP + 3;                 /* not handed out yet */
     CHECK(dispatch(&dv, &cb) == -22);
     cb.args[1].object = SHENG_DEVAUTH_RPMB_MEM, cb.args[0].size = 20;
-    for (uint32_t id = SHENG_DEVAUTH_RPMB_MAP + 3; id < SHENG_DEVAUTH_MAP_END; ++id) CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == id);
-    CHECK(dispatch(&dv, &cb) == -28);                              /* out of ids: BUSY, as Linux when its id space is full */
+    for (uint32_t id = SHENG_DEVAUTH_RPMB_MAP + 3; id < SHENG_DEVAUTH_MAP_END; ++id)
+        CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == id);
+    CHECK(dv.map_refusals == 0 && dispatch(&dv, &cb) == -28);      /* out of ids: BUSY, as Linux when its id space is full */
+    CHECK(dispatch(&dv, &cb) == -28 && dv.map_refusals == 2);
     sheng_devauth_init(&dv);                                        /* a session starts its ids again */
-    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP);
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP && dv.map_refusals == 0);
     cb.args[1].object = SHENG_DEVAUTH_RPMB_CBO;                     /* only the listener memory maps */
     CHECK(dispatch(&dv, &cb) == -22);
     cb.args[1].object = SHENG_DEVAUTH_RPMB_MEM, cb.args[0].size = 19;
@@ -805,8 +808,11 @@ static void local_objects(void)
     CHECK(dispatch(&dv, &cb) == -22);
     cb.cxt = SHENG_DEVAUTH_PROBE_MEM, cb.op = 0;
     CHECK(dispatch(&dv, &cb) == -22);
-    cb.cxt = SHENG_DEVAUTH_PROBE_CBO;
+    cb.cxt = SHENG_DEVAUTH_PROBE_CBO;                               /* the probe's listener waits and serves nothing */
     CHECK(dispatch(&dv, &cb) == -22);
+    cb.op = 1;
+    CHECK(dispatch(&dv, &cb) == 0);
+    cb.op = 0;
     /* the listener: wait, request, unknown op */
     cb.cxt = SHENG_DEVAUTH_RPMB_CBO, cb.op = 1;
     CHECK(dispatch(&dv, &cb) == 0);
