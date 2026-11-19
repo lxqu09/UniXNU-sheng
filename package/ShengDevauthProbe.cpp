@@ -48,8 +48,11 @@ extern volatile int native_gpu_addon_stage __attribute__((weak_import));
 // bridge, 3 memory, 4 firmware, 5 thread, 10 + ShengDevauth's failed_step: 11 client env, 12 listener service, 13 register,
 // 14 loader, 15 load, 16 token; a refused token leaves the thread serving), [2] its result, [3] its SCM error, [4] tokens, [5] token
 // failures, [6] callbacks, [7] RPMB inits, [8] reads, [9] writes, [10] RPMB errors, [11] SHM bridge (0 none, 1 bridges made),
-// [12] firmware waits (250 ms each), [13] wait-queue sleeps, [14] requests, [15] ms of the last token
+// [12] firmware waits (250 ms each, the file missing or unreadable once the Data addon is in place), [13] wait-queue sleeps,
+// [14] requests, [15] ms of the last token
 volatile uint32_t native_devauth_stats[16];
+// 250 ms waits for the Data addon before the file is looked for (gpu-addon=1): a boot stuck before the addon counts here, not in [12].
+volatile uint32_t native_devauth_addon_waits;
 }
 
 namespace {
@@ -63,6 +66,7 @@ constexpr int64_t kScmError = -1, kScmWaitqSleep = 2;
 constexpr uint64_t kBridgeRw = 6, kBridgeOneVm = 1u << 9, kVmidHlos = 3, kBridgeNotSupported = 4;
 constexpr unsigned kBusyTries = 20, kMaxResumes = 100000, kWaitqLimitMs = 5000, kWaitqPauseMs = 10;
 constexpr unsigned kFirmwarePauseMs = 250, kFirmwareTries = 120 * 1000 / kFirmwarePauseMs;
+constexpr unsigned kAddonLongWaits = 120 * 1000 / kFirmwarePauseMs;   // one log line once the addon has taken this long
 constexpr uint32_t kMaxSleepMs = 1000;   // a primordial SLEEP longer than this sleeps this long
 
 enum Stage : uint32_t {StThread = 1, StSmcInvoke, StMemory, StOpen, StFirmware, StServing, StStopped = 0x80};
@@ -75,6 +79,11 @@ void failed(uint32_t step, int32_t result, int32_t scm) {
     native_devauth_stats[1] = step;
     native_devauth_stats[2] = static_cast<uint32_t>(result);
     native_devauth_stats[3] = static_cast<uint32_t>(scm);
+}
+// Zeroes through a volatile pointer: the compiler cannot drop it as a dead store (the copies of the UID, the challenge and the token).
+void wipe(void *p, size_t n) {
+    volatile uint8_t *v = static_cast<volatile uint8_t *>(p);
+    while (n--) *v++ = 0;
 }
 
 void cleanToPoc(const void *start, size_t length) {
@@ -213,7 +222,7 @@ bool gReady;               // written under gLock, read atomically
 bool take(Request &r) {
     IOSimpleLockLock(gLock);
     const bool full = gFull;
-    if (full) {r = gSlot; bzero(&gSlot, sizeof gSlot); gFull = false;}
+    if (full) {r = gSlot; wipe(&gSlot, sizeof gSlot); gFull = false;}
     else assert_wait((event_t)&gFull, THREAD_UNINT);
     IOSimpleLockUnlock(gLock);
     if (!full) thread_block(THREAD_CONTINUE_NULL);
@@ -225,12 +234,12 @@ void stopTaking(int status) {
     IOSimpleLockLock(gLock);
     __atomic_store_n(&gReady, false, __ATOMIC_RELEASE);
     const bool full = gFull;
-    if (full) {r = gSlot; bzero(&gSlot, sizeof gSlot); gFull = false;}
+    if (full) {r = gSlot; wipe(&gSlot, sizeof gSlot); gFull = false;}
     IOSimpleLockUnlock(gLock);
     if (!full) return;
     const uint8_t none[16] = {};
     r.done(r.ctx, r.gen, status, none);
-    bzero(&r, sizeof r);
+    wipe(&r, sizeof r);
 }
 
 // ---- the thread's steps ----
@@ -258,8 +267,12 @@ bool setUpMemory() {
     const Smc avail = scm(qcom_scm_fn_call(1, QCOM_SCM_OWNER_SIP, kSvcInfo, kInfoIsCallAvail), qcom_scm_args(1, 0, 0, 0),
                           static_cast<uint64_t>(QCOM_SCM_OWNER_SIP) << 24 | kSvcMp << 8 | kMpBridgeEnable, 0, 0, 0);
     Smc enable = {0, 0, 0};
+    const bool available = !avail.x0 && avail.x1;
     bool bridge = false;
-    if (!avail.x0 && avail.x1) {
+    if (available) {
+        // SHM_BRIDGE_ENABLE is global in the secure world, not this session's: from here on QTEE expects bridged memory. PAS calls
+        // (AdspProbe, VideoProbe, GpuPowerProbe INIT_IMAGE) keep their unbridged metadata buffers, which the hypervisor bridges for
+        // them (Linux qcom_scm_pas_init_image); any future non-PIL SCM call that passes a buffer needs bridged memory once this ran.
         enable = scm(qcom_scm_fn_call(0, QCOM_SCM_OWNER_SIP, kSvcMp, kMpBridgeEnable), 0, 0, 0, 0, 0);
         bridge = !enable.x0 && !enable.x1;
     }
@@ -278,9 +291,13 @@ bool setUpMemory() {
     }
     native_devauth_stats[11] = bridge ? 1u : 0u;
     stage(StMemory);
-    IOLog("sheng devauth: shared memory ready (bridge %u; available scm %d value %llu; enable scm %d result %llu%s)\n", bridge ? 1u : 0u,
-          static_cast<int>(avail.x0), static_cast<unsigned long long>(avail.x1), static_cast<int>(enable.x0),
-          static_cast<unsigned long long>(enable.x1), enable.x1 == kBridgeNotSupported ? ", not supported" : "");
+    if (available)
+        IOLog("sheng devauth: shared memory ready (bridge %u; enable scm %d result %llu%s)\n", bridge ? 1u : 0u,
+              static_cast<int>(enable.x0), static_cast<unsigned long long>(enable.x1),
+              enable.x1 == kBridgeNotSupported ? ", not supported" : "");
+    else
+        IOLog("sheng devauth: shared memory ready (bridge 0; SHM bridge enable unavailable: scm %d value %llu)\n",
+              static_cast<int>(avail.x0), static_cast<unsigned long long>(avail.x1));
     return true;
 }
 
@@ -305,19 +322,29 @@ bool openSession() {
 }
 
 // The addon's files are complete once its stage is set; without the addon (or the xnu patch) the file can only be one already there.
-bool addonPending() {
+bool addonGated() {
     unsigned addon = 0;
-    return &native_gpu_addon_stage && PE_parse_boot_argn("gpu-addon", &addon, sizeof addon) && addon == 1 && native_gpu_addon_stage < 1;
+    return &native_gpu_addon_stage && PE_parse_boot_argn("gpu-addon", &addon, sizeof addon) && addon == 1;
 }
+// Waits for the Data addon without a limit (native_devauth_addon_waits; one line once it is in place, one if it takes long), then
+// for the file up to 120 s ([12]).
 int openFirmware(void **file, uint64_t *size) {
-    int rc = EAGAIN;
-    for (unsigned tries = 0; tries < kFirmwareTries;) {
-        if (!addonPending()) {
-            if (!(rc = sheng_fw_open(kDevauthFirmware, file, size))) return 0;
-            ++tries;
+    if (addonGated()) {
+        while (native_gpu_addon_stage < 1) {
+            if (native_devauth_addon_waits == kAddonLongWaits)
+                IOLog("sheng devauth: still waiting for the Data addon (waits %u)\n", native_devauth_addon_waits);
+            native_devauth_addon_waits = native_devauth_addon_waits + 1;
+            IOSleep(kFirmwarePauseMs);
         }
-        native_devauth_stats[12] = native_devauth_stats[12] + 1;
-        IOSleep(kFirmwarePauseMs);
+        IOLog("sheng devauth: Data addon in place (waits %u)\n", native_devauth_addon_waits);
+    }
+    int rc = EAGAIN;
+    for (unsigned tries = 0; tries < kFirmwareTries; ++tries) {
+        if (tries) {
+            native_devauth_stats[12] = native_devauth_stats[12] + 1;
+            IOSleep(kFirmwarePauseMs);
+        }
+        if (!(rc = sheng_fw_open(kDevauthFirmware, file, size))) return 0;
     }
     return rc;
 }
@@ -328,7 +355,8 @@ bool loadApplication() {
     int rc = openFirmware(&file, &size);
     if (rc) {
         failed(StepFirmware, rc, 0);
-        IOLog("sheng devauth: firmware not readable (error %d, waits %u)\n", rc, native_devauth_stats[12]);
+        IOLog("sheng devauth: firmware not readable (error %d, waits %u, addon waits %u)\n", rc, native_devauth_stats[12],
+              native_devauth_addon_waits);
         return false;
     }
     // The loader's message (ShengDevauth.c loadFromBuffer) holds its header and four arguments, the whole ELF, the 8-byte name and
@@ -374,12 +402,12 @@ void serve() {
     for (;;) {
         Request r;
         if (!take(r)) continue;
-        uint8_t token[16];
+        uint8_t token[16] = {};
         const uint64_t began = nowMs();
         const int rc = sheng_devauth_token(&gDevauth, r.uid, r.challenge, token);
         const uint32_t ms = static_cast<uint32_t>(nowMs() - began);
-        bzero(r.uid, sizeof r.uid);
-        bzero(r.challenge, sizeof r.challenge);
+        wipe(r.uid, sizeof r.uid);
+        wipe(r.challenge, sizeof r.challenge);
         native_devauth_stats[15] = ms;
         publish();
         const sheng_devauth &d = gDevauth;
@@ -397,8 +425,8 @@ void serve() {
                   d.last_result, d.last_scm, ms, native_devauth_stats[13]);
         if (fatal) __atomic_store_n(&gReady, false, __ATOMIC_RELEASE);   // before the callback: no new request to a dead session
         r.done(r.ctx, r.gen, rc, token);
-        bzero(token, sizeof token);
-        bzero(&r, sizeof r);
+        wipe(token, sizeof token);
+        wipe(&r, sizeof r);
         if (fatal) {stopTaking(rc); return;}
     }
 }

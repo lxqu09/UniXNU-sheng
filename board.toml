@@ -75,7 +75,7 @@ wifi_tool = "scripts/build-wifi-userspace.py"
 wifi_target = "ios27"
 wifi_launchd_cache = true
 # Device firmware the board extracted (proprietary-files.txt), staged as data under the addon's firmware/ prefix.
-firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-devauth-firmware.py"]
+firmware_tools = ["scripts/stage-video-firmware.py"]
 wifi_bin_prefix = "wifi-bin"
 bluetooth_tool = "scripts/build-bluetooth-userspace.py"
 bluetooth_target = "ios27"
@@ -327,6 +327,9 @@ ramdisk_max_bytes = 199229440
 # Bluetooth: the patched daemon and BlueTool in the addon's sbin (shown over /usr/sbin), the capability library in its lib.
 "bluetooth_target" = "macos27"
 "wifi_bin_prefix" = "bin"
+# The base list (the VPU firmware) plus the devauth application the keyboard cover's token comes from (ShengDevauthProbe.cpp, a
+# macOS-only probe); the whole list replaces the base one.
+"firmware_tools" = ["scripts/stage-video-firmware.py", "scripts/stage-devauth-firmware.py"]
 
 ["os_overrides"."macos-27.3-26C5035r"]
 # 12 GiB unit (local): payload.install is removed (no Data initialization entry in test payloads; see payload above).
