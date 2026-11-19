@@ -436,7 +436,7 @@ extern "C" {volatile uint32_t native_touch_doze[4];}
 // [5] frames processed, then microseconds in [6] peeks, [7] full reads, [8] processing and publishing.
 extern "C" {volatile uint32_t native_touch_cost[9];}
 // The frame filter: [0] stylus frames dropped (data type 0x1d, never fed to the touch core), [1] reference rebuilds on the first frame after the lid
-// opened, [2] reference rebuilds after sixty frames far off the panel, [3] frames skipped while the lid is closed.
+// opened, [2] reference rebuilds after sixty abnormal frames (far off the reference, or all 12 slots taken), [3] frames skipped while the lid is closed.
 extern "C" {volatile uint32_t native_touch_filter[4];}
 static inline uint64_t touchTicks() {return mach_absolute_time();}
 static inline void touchCostAdd(unsigned slot, uint64_t from) {
@@ -908,7 +908,7 @@ static void touchThread(void *, wait_result_t) {
 #endif
         unsigned tick = 0, rowTick = 0;
         s->mn = 0; s->mx = 0;
-        // The firmware may not pulse GPIO25 in its idle (doze) mode, so the trigger is the frame counter: a 32-byte peek of the
+        // The firmware may not pulse GPIO25 in its idle (doze) mode, so the trigger is the frame counter: a peek of the header window (NVT_THP_PEEK_LEN bytes) of the
         // THP header every few milliseconds (cheap), and a full 5 KB read only for a new, valid touch frame. The interrupt line
         // is still sampled and counted.
         // Event driven (int-189): the controller pulses its interrupt line (GPIO 25, rising edge, devicetree novatek,irq-gpio flags 0x2001) for every
@@ -954,7 +954,6 @@ static void touchThread(void *, wait_result_t) {
                 const unsigned peekType = nvt_peek_type(pk);
                 native_touch_doze[3] = peekType;
                 if (peekType != 2 && peekType != 4) {lastCounter = nvt_peek_counter(pk); break;}
-                if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) {lastCounter = nvt_peek_counter(pk); native_touch_filter[0] = native_touch_filter[0] + 1; break;}
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
                 // The touch core rests while the cover is closed over the screen: nothing is read or fed, and the first frame after it
                 // opens starts from a rebuilt reference (the cover's contact left the reference off the bare panel).
@@ -981,6 +980,7 @@ static void touchThread(void *, wait_result_t) {
                     if (closed) break;
                 }
 #endif
+                if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) {lastCounter = nvt_peek_counter(pk); native_touch_filter[0] = native_touch_filter[0] + 1; break;}
                 native_touch_loop_step = 4;
                 const uint64_t readAt = touchTicks();
                 if (nvt_read_frame(&s->chip, s->frame)) {fail(11, NVT_ERR_BUS); break;}
