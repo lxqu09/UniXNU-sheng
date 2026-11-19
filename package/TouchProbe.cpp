@@ -435,6 +435,9 @@ extern "C" {volatile uint32_t native_touch_doze[4];}
 // Where the touch thread's time goes: [0] wakes, [1] peeks, [2] peeks with no new frame, [3] invalid headers, [4] full reads,
 // [5] frames processed, then microseconds in [6] peeks, [7] full reads, [8] processing and publishing.
 extern "C" {volatile uint32_t native_touch_cost[9];}
+// The frame filter: [0] stylus frames dropped (data type 0x1d, never fed to the touch core), [1] reference rebuilds on the first frame after the lid
+// opened, [2] reference rebuilds after sixty frames far off the panel, [3] frames skipped while the lid is closed.
+extern "C" {volatile uint32_t native_touch_filter[4];}
 static inline uint64_t touchTicks() {return mach_absolute_time();}
 static inline void touchCostAdd(unsigned slot, uint64_t from) {
     uint64_t ns = 0;
@@ -690,6 +693,11 @@ static void takeDiagSnapshot(const nvt_touch_core &core, const int16_t *matrix, 
     shot.merges = static_cast<uint32_t>(core.merges);
     shot.peaks_max = static_cast<uint32_t>(core.peaks_max);
     shot.peak_overflows = static_cast<uint32_t>(core.peak_overflows);
+    shot.rebuilds_lid = static_cast<uint32_t>(core.rebuilds[NVT_REBUILD_LID]);
+    shot.rebuilds_heal = static_cast<uint32_t>(core.rebuilds[NVT_REBUILD_HEAL]);
+    shot.abnormal_frames = core.abnormal_frames;
+    shot.stylus_frames = native_touch_filter[0];
+    shot.lid_skipped = native_touch_filter[3];
     for (unsigned q = 0; q < NVT_SLOTS; ++q) {
         const nvt_slot &slot = core.slots[q];
         shot.slots[q].tracking_id = slot.active ? slot.tracking_id : 0;
@@ -895,6 +903,9 @@ static void touchThread(void *, wait_result_t) {
         nvt_touch_reset(s->core);
         mark(*s, 11);
         uint32_t lastCounter = 0xffffffffu;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        touch_lid_feed lidFeed = TOUCH_LID_FEED_INIT;
+#endif
         unsigned tick = 0, rowTick = 0;
         s->mn = 0; s->mx = 0;
         // The firmware may not pulse GPIO25 in its idle (doze) mode, so the trigger is the frame counter: a 32-byte peek of the
@@ -943,6 +954,33 @@ static void touchThread(void *, wait_result_t) {
                 const unsigned peekType = nvt_peek_type(pk);
                 native_touch_doze[3] = peekType;
                 if (peekType != 2 && peekType != 4) {lastCounter = nvt_peek_counter(pk); break;}
+                if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) {lastCounter = nvt_peek_counter(pk); native_touch_filter[0] = native_touch_filter[0] + 1; break;}
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                // The touch core rests while the cover is closed over the screen: nothing is read or fed, and the first frame after it
+                // opens starts from a rebuilt reference (the cover's contact left the reference off the bare panel).
+                if (&native_keyboard_lid_closed) {
+                    const bool closed = touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE));
+                    switch (touch_lid_feed_step(&lidFeed, closed)) {
+                    case TouchLidLift: {
+                        lastCounter = nvt_peek_counter(pk);
+                        struct nvt_contact none[NVT_SLOTS];
+                        publish(0, none);   // the lid gate turns the first of these into one release
+                        native_touch_contacts = 0;
+                        native_touch_filter[3] = native_touch_filter[3] + 1;
+                        break;
+                    }
+                    case TouchLidSkip: lastCounter = nvt_peek_counter(pk); native_touch_filter[3] = native_touch_filter[3] + 1; break;
+                    case TouchLidRebuild:
+                        nvt_touch_rebuild(s->core, NVT_REBUILD_LID);
+                        native_touch_filter[1] = native_touch_filter[1] + 1;
+                        IOLog("sheng touch: reference rebuilt after the lid opened (lid %u, heal %u, stylus frames %u)\n",
+                              native_touch_filter[1], native_touch_filter[2], native_touch_filter[0]);
+                        break;
+                    case TouchLidFeed: break;
+                    }
+                    if (closed) break;
+                }
+#endif
                 native_touch_loop_step = 4;
                 const uint64_t readAt = touchTicks();
                 if (nvt_read_frame(&s->chip, s->frame)) {fail(11, NVT_ERR_BUS); break;}
@@ -958,6 +996,7 @@ static void touchThread(void *, wait_result_t) {
                 lastCounter = counter;
                 s->lastType = type;
                 if (type != 2 && type != 4) break;
+                if (nvt_frame_data_type(s->frame) == NVT_DATA_TYPE_STYLUS) {native_touch_filter[0] = native_touch_filter[0] + 1; break;}
                 native_touch_valid = native_touch_valid + 1;
                 const uint64_t processAt = touchTicks();
                 int16_t *matrix = s->matrix;
@@ -968,7 +1007,13 @@ static void touchThread(void *, wait_result_t) {
                 struct nvt_contact out[NVT_SLOTS];
                 native_touch_loop_step = 6;
                 const auto merges = s->core->merges;
+                const unsigned long healed = s->core->rebuilds[NVT_REBUILD_HEAL];
                 const int n = nvt_touch_process(s->core, matrix, type, out, NVT_SLOTS);
+                if (s->core->rebuilds[NVT_REBUILD_HEAL] != healed) {
+                    native_touch_filter[2] = static_cast<uint32_t>(s->core->rebuilds[NVT_REBUILD_HEAL]);
+                    IOLog("sheng touch: reference rebuilt, %u frames far off the panel (lid %u, heal %u, stylus frames %u)\n",
+                          (unsigned)NVT_HEAL_FRAMES, native_touch_filter[1], native_touch_filter[2], native_touch_filter[0]);
+                }
                 native_touch_jitter[0] = static_cast<uint32_t>(s->core->jitter_frames);
                 native_touch_jitter[1] = static_cast<uint32_t>(s->core->jitter_sum);
                 native_touch_jitter[2] = static_cast<uint32_t>(s->core->jitter_max);
