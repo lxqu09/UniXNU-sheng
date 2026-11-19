@@ -284,7 +284,11 @@ static struct {
     uint32_t ta_status;                       /* le32 at rsp_out[0..3] */
     uint32_t rsp_size;                        /* rsp_out bytes the token invoke reports, 0 for all 128 */
     uint8_t map[20];
-    uint32_t map_size, map_io, map_oo;
+    uint32_t map_size, map_io, map_oo, map_tail;   /* map_tail: OB bytes 20..23 as QTEE reads them */
+    unsigned map_at;                          /* invoke during which a MAP_REGION alone is called back, 0 none */
+    uint32_t map_ob;                          /* the OB size that MAP_REGION gives */
+    int32_t probe_result;                     /* QTEE's result for the probe registration */
+    int probe_seen;
     int32_t map_result;
     int listener_checked, sleep_checked, refused_checked, mem_refused_checked, release_checked;
     unsigned token_reads;                     /* RPMB reads served during token invokes */
@@ -331,6 +335,12 @@ static void expect_invoke(const struct msg *m)
     static uint8_t want[128], rsp[128];
     CHECK(seq <= 16);
     fq.log[seq - 1][0] = m->cxt, fq.log[seq - 1][1] = m->op, fq.log[seq - 1][2] = m->counts;
+    if (seq == 4 && fq.fail_at == 3) {   /* QTEE refused the registration: the probe registration of an unused id, own objects */
+        CHECK(m->cxt == REGISTER && m->op == 0 && m->counts == 0x0201 && ib32(m, 0) == SHENG_DEVAUTH_PROBE_LISTENER);
+        CHECK(io_at(m, 0) == SHENG_DEVAUTH_PROBE_CBO && io_at(m, 1) == SHENG_DEVAUTH_PROBE_MEM);
+        fq.probe_seen = 1;
+        return;
+    }
     switch (seq) {
     case 1:   /* ROOT op 5: NULL credential -> client env */
         CHECK(m->cxt == QTEE_OBJ_ROOT && m->op == 5 && m->counts == 0x1100 && io_at(m, 0) == QTEE_OBJ_NULL);
@@ -444,6 +454,25 @@ static int callback_script(int answer)
     }
 }
 
+/* A MAP_REGION alone during invoke fq.map_at (the registration, where hardware calls it): OB fq.map_ob at 40, IO the listener memory,
+ * OO. The answer is read as QTEE reads it. */
+static int map_script(int answer)
+{
+    uint8_t *o = fq.out;
+    if (!answer) {
+        callback_header(SHENG_DEVAUTH_PRIMORDIAL, 0, 0x1110);
+        put32(o, 16, 40), put32(o, 20, fq.map_ob), put32(o, 24, SHENG_DEVAUTH_RPMB_MEM), put32(o, 32, 0xdeadbeefu);
+        memset(o + 40, 0xcc, 24);
+        fq.phase = 20;
+        return 1;
+    }
+    fq.map_result = (int32_t)get32(o, 0), fq.map_size = get32(o, 20), fq.map_io = get32(o, 24), fq.map_oo = get32(o, 32);
+    memcpy(fq.map, o + 40, 20);
+    fq.map_tail = get32(o, 60);
+    fq.phase = 0;
+    return 0;
+}
+
 /* The callback script of a token invoke, where the application reads RPMB: one listener request for a one-sector READ. */
 static int token_script(int answer)
 {
@@ -480,13 +509,15 @@ static int fq_smc(void *ctx, int cb_rsp, uint64_t *type, int64_t *result)
         decode_invoke(&m);
         expect_invoke(&m);
         if (fq.invokes == fq.scm_fail_at) return fq.scm_err;
+        if (fq.invokes == fq.map_at && map_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
         if (fq.invokes == 5 && fq.callbacks && callback_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
         if (fq.invokes >= 6 && fq.callbacks && token_script(0)) {*type = QTEE_RESULT_CALLBACK; return 0;}
     } else {
         CHECK(fq.phase != 0);
-        if (fq.phase >= 10 ? token_script(1) : callback_script(1)) {*type = QTEE_RESULT_CALLBACK; return 0;}
+        if (fq.phase == 20 ? map_script(1) : fq.phase >= 10 ? token_script(1) : callback_script(1)) {*type = QTEE_RESULT_CALLBACK; return 0;}
     }
     if (fq.invokes == fq.fail_at) *result = fq.fail_result;
+    else if (fq.invokes == 4 && fq.probe_seen) *result = fq.probe_result;
     return 0;
 }
 
@@ -622,13 +653,13 @@ static void every_step_records_its_failure(void)
         /* QTEE answers with an error result. */
         session(0);
         fq.fail_at = k, fq.fail_result = 0x40 + (int32_t)k;
-        CHECK(run_all() != 0 && fq.invokes == k);
+        CHECK(run_all() != 0 && fq.invokes == k + (k == 3) && dv.probe_tried == (k == 3) && dv.probe_result == 0);
         CHECK(dv.failed_step == k && dv.last_result == 0x40 + (int32_t)k && dv.last_scm == 0);
         CHECK(dv.stage == (k < 6 ? DevauthFailed : DevauthLoaded) && dv.token_failures == (uint32_t)(k == 6));
         /* The SMC itself fails: the session cannot be trusted any more, whatever the step. */
         session(0);
         fq.scm_fail_at = k, fq.scm_err = -5;
-        CHECK(run_all() != 0 && fq.invokes == k);
+        CHECK(run_all() != 0 && fq.invokes == k && !dv.probe_tried);
         CHECK(dv.failed_step == k && dv.last_scm == -5 && dv.last_result == 0 && dv.stage == DevauthFailed);
         CHECK(sheng_devauth_token(&dv, uid0, challenge0, tok) == -22 && fq.invokes == k);
         /* Success with a NULL object where one is due. */
@@ -649,9 +680,36 @@ static void map_region_gives_the_listener_memory(void)
     /* The session's callback records: MAP_REGION first, then the listener request, SLEEP and the three refused or answered calls. */
     const struct qtee_callback_record *r = dv.qtee.log;
     CHECK(r[0].cxt == SHENG_DEVAUTH_PRIMORDIAL && r[0].op == 0 && r[0].counts == 0x1110 && r[0].io == SHENG_DEVAUTH_RPMB_MEM);
-    CHECK(r[0].oo == SHENG_DEVAUTH_RPMB_MAP && r[0].answer == 0);
-    CHECK(r[1].cxt == SHENG_DEVAUTH_RPMB_CBO && r[1].oo == QTEE_OBJ_NULL && r[1].answer == 0);
-    CHECK(r[3].cxt == 0x80000007u && r[3].answer == QTEE_ERR_UNAVAIL && r[5].op == QTEE_OP_RELEASE && r[5].answer == 0);
+    CHECK(r[0].oo == SHENG_DEVAUTH_RPMB_MAP && r[0].answer == 0 && r[0].ob == 20);
+    CHECK(r[1].cxt == SHENG_DEVAUTH_RPMB_CBO && r[1].op == 0 && r[1].counts == 0x4020 && r[1].ob == 16 && r[1].io == 0);
+    CHECK(r[1].oo == QTEE_OBJ_NULL && r[1].answer == 0);
+    CHECK(r[2].cxt == SHENG_DEVAUTH_PRIMORDIAL && r[2].op == 2 && r[2].counts == 0x0001 && r[2].answer == 0);
+    CHECK(r[3].cxt == 0x80000007u && r[3].answer == QTEE_ERR_UNAVAIL);
+    CHECK(r[4].cxt == SHENG_DEVAUTH_RPMB_MEM && r[4].op == 7 && r[4].answer == QTEE_ERR_UNAVAIL);
+    CHECK(r[5].cxt == SHENG_DEVAUTH_RPMB_MEM && r[5].op == QTEE_OP_RELEASE && r[5].answer == 0);
+    CHECK(dv.qtee.callbacks == 6 && r[6].cxt == 0 && r[7].cxt == 0);
+}
+
+/* As on hardware: QTEE maps the listener memory during the registration, then refuses it with a result. The session probes an unused
+ * listener id once; an SMC failure leaves QTEE's state unknown and is not followed by a probe. */
+static void a_refused_registration_is_probed(void)
+{
+    session(0);
+    fq.map_at = 3, fq.map_ob = 24, fq.fail_at = 3, fq.fail_result = 1, fq.probe_result = 1;
+    CHECK(sheng_devauth_open(&dv) == -5 && fq.invokes == 4 && fq.probe_seen);
+    CHECK(dv.failed_step == 3 && dv.last_result == 1 && dv.last_scm == 0 && dv.stage == DevauthFailed);
+    CHECK(dv.probe_tried && dv.probe_result == 1 && dv.probe_scm == 0);
+    CHECK(fq.map_result == 0 && fq.map_size == 24 && fq.map_io == SHENG_DEVAUTH_RPMB_MEM && fq.map_oo == SHENG_DEVAUTH_RPMB_MAP);
+    CHECK(memcmp(fq.map, mapping_want, sizeof mapping_want) == 0 && fq.map_tail == 0xccccccccu);
+    const struct qtee_callback_record *r = dv.qtee.log;
+    CHECK(dv.qtee.callbacks == 1 && r[0].cxt == SHENG_DEVAUTH_PRIMORDIAL && r[0].ob == 24 && r[0].io == SHENG_DEVAUTH_RPMB_MEM);
+    CHECK(r[0].oo == SHENG_DEVAUTH_RPMB_MAP && r[0].answer == 0 && r[1].cxt == 0);
+    session(0);
+    fq.fail_at = 3, fq.fail_result = 1;
+    CHECK(sheng_devauth_open(&dv) == -5 && fq.invokes == 4 && dv.probe_tried && dv.probe_result == 0 && dv.last_result == 1);
+    session(0);
+    fq.scm_fail_at = 3, fq.scm_err = -5;
+    CHECK(sheng_devauth_open(&dv) == -5 && fq.invokes == 3 && !dv.probe_tried);
 }
 
 static void out_of_order_calls_are_refused(void)
@@ -711,11 +769,21 @@ static void local_objects(void)
     cb.args[2] = (struct qtee_arg){QteeOO, NULL, 0, 0xdeadbeefu};
     CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP && cb.args[0].size == 20);
     CHECK(memcmp(map, mapping_want, sizeof mapping_want) == 0 && map[20] == 0xcc);
-    /* The mapping object is the same memory: mapping it again gives the same region, as Linux maps any memory object it is given. */
+    /* Each answer is a fresh mapping object, as Linux gives each object it sends a fresh id; a mapping object is the same memory and
+     * maps again, as Linux maps any memory object it is given. QTEE's OB size stays (Linux never shortens it); 20 bytes are written. */
     memset(map, 0xcc, sizeof map);
-    cb.args[1].object = SHENG_DEVAUTH_RPMB_MAP, cb.args[2].object = 0xdeadbeefu;
-    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP && cb.args[0].size == 20);
-    CHECK(memcmp(map, mapping_want, sizeof mapping_want) == 0 && map[20] == 0xcc);
+    cb.args[0].size = 24, cb.args[1].object = SHENG_DEVAUTH_RPMB_MAP, cb.args[2].object = 0xdeadbeefu;
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP + 1 && cb.args[0].size == 24);
+    CHECK(memcmp(map, mapping_want, sizeof mapping_want) == 0 && map[20] == 0xcc && map[23] == 0xcc);
+    cb.args[1].object = SHENG_DEVAUTH_PROBE_MEM;                    /* the probe registration's memory is the same memory */
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP + 2);
+    cb.args[1].object = SHENG_DEVAUTH_RPMB_MAP + 3;                 /* not handed out yet */
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.args[1].object = SHENG_DEVAUTH_RPMB_MEM, cb.args[0].size = 20;
+    for (uint32_t id = SHENG_DEVAUTH_RPMB_MAP + 3; id < SHENG_DEVAUTH_MAP_END; ++id) CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == id);
+    CHECK(dispatch(&dv, &cb) == -28);                              /* out of ids: BUSY, as Linux when its id space is full */
+    sheng_devauth_init(&dv);                                        /* a session starts its ids again */
+    CHECK(dispatch(&dv, &cb) == 0 && cb.args[2].object == SHENG_DEVAUTH_RPMB_MAP);
     cb.args[1].object = SHENG_DEVAUTH_RPMB_CBO;                     /* only the listener memory maps */
     CHECK(dispatch(&dv, &cb) == -22);
     cb.args[1].object = SHENG_DEVAUTH_RPMB_MEM, cb.args[0].size = 19;
@@ -731,9 +799,13 @@ static void local_objects(void)
     CHECK(dispatch(&dv, &cb) == -22);
     cb.op = 7;
     CHECK(dispatch(&dv, &cb) == -22);
-    cb.cxt = SHENG_DEVAUTH_RPMB_MAP, cb.op = 0;                     /* nor does its mapping object */
+    cb.cxt = SHENG_DEVAUTH_RPMB_MAP, cb.op = 0;                     /* nor do its mapping objects, nor the probe's objects */
     CHECK(dispatch(&dv, &cb) == -22);
     cb.op = 7;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.cxt = SHENG_DEVAUTH_PROBE_MEM, cb.op = 0;
+    CHECK(dispatch(&dv, &cb) == -22);
+    cb.cxt = SHENG_DEVAUTH_PROBE_CBO;
     CHECK(dispatch(&dv, &cb) == -22);
     /* the listener: wait, request, unknown op */
     cb.cxt = SHENG_DEVAUTH_RPMB_CBO, cb.op = 1;
@@ -788,6 +860,7 @@ int main(void)
     a_short_token_response_is_refused();
     every_step_records_its_failure();
     map_region_gives_the_listener_memory();
+    a_refused_registration_is_probed();
     out_of_order_calls_are_refused();
     local_objects();
     printf("%u checks\n", checks);

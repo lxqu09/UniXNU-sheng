@@ -25,21 +25,28 @@ static const uint8_t app_name[8] = "devauth";   /* 8 bytes with the NUL: the loa
 #define TOKEN_END 24u   /* rsp_out holds the status at [0..3] and the token at [8..23] */
 #define PAGE_MASK 0xfffu
 
+/* The listener memory under any of its ids: the registration's, the probe's, or a mapping object handed out. */
+static int is_listener_memory(const struct sheng_devauth *d, uint32_t id)
+{
+    return id == SHENG_DEVAUTH_RPMB_MEM || id == SHENG_DEVAUTH_PROBE_MEM || (id >= SHENG_DEVAUTH_RPMB_MAP && id < d->next_map);
+}
+
 /* MAP_REGION (OB mapping info, IO memory object, OO mapping object), YIELD, SLEEP (IB u32 ms). */
 static int32_t primordial(struct sheng_devauth *d, struct qtee_callback *cb)
 {
     struct qtee_arg *a = cb->args;
     switch (cb->op) {
     case PrimordialMapRegion: {
-        /* Only the listener memory maps, under either of its ids; the mapping object is the same memory under its own id. */
-        if (cb->n != 3 || a[0].type != QteeOB || a[0].size < MAPPING_INFO || a[1].type != QteeIO ||
-            (a[1].object != SHENG_DEVAUTH_RPMB_MEM && a[1].object != SHENG_DEVAUTH_RPMB_MAP) || a[2].type != QteeOO) return -22;
+        /* Only the listener memory maps. As Linux: the mapping info fills the first 20 bytes and the OB keeps the size QTEE gave; the
+         * mapping object is the same memory under a fresh id (ENOSPC, which QTEE sees as BUSY, once the ids run out). */
+        if (cb->n != 3 || a[0].type != QteeOB || a[0].size < MAPPING_INFO || a[1].type != QteeIO || !is_listener_memory(d, a[1].object) ||
+            a[2].type != QteeOO) return -22;
+        if (d->next_map >= SHENG_DEVAUTH_MAP_END) return -28;
         uint8_t *info = a[0].buf;
         put_le(info, d->rpmb_pa, 8);
         put_le(info + 8, d->rpmb_size, 8);
         put_le(info + 16, PERM_RW, 4);
-        a[0].size = MAPPING_INFO;
-        a[2].object = SHENG_DEVAUTH_RPMB_MAP;
+        a[2].object = d->next_map++;
         return 0;
     }
     case PrimordialYield:
@@ -78,7 +85,7 @@ static int32_t devauth_dispatch(void *ctx, struct qtee_callback *cb)
     switch (cb->cxt) {
     case SHENG_DEVAUTH_PRIMORDIAL: return primordial(d, cb);
     case SHENG_DEVAUTH_RPMB_CBO: return listener(d, cb);
-    /* The listener memory and its mapping object take only RELEASE and RETAIN, which qtee_invoke answers before dispatch; any other op
+    /* The listener memory, its mapping objects and the probe's objects take only RELEASE and RETAIN, which qtee_invoke answers before dispatch; any other op
      * on them is refused, as Linux refuses it. So is any op on an object this side does not host. QTEE sees UNAVAIL. */
     default: return -22;
     }
@@ -92,6 +99,8 @@ void sheng_devauth_init(struct sheng_devauth *d)
     d->stage = DevauthNone, d->failed_step = 0, d->last_result = 0, d->last_scm = 0;
     memset(&d->rpmb_stats, 0, sizeof d->rpmb_stats);
     d->tokens = d->token_failures = 0;
+    d->next_map = SHENG_DEVAUTH_RPMB_MAP;
+    d->probe_tried = 0, d->probe_result = 0, d->probe_scm = 0;
 }
 
 static int fail(struct sheng_devauth *d, uint8_t step, int32_t result, int scm, int fatal)
@@ -121,6 +130,19 @@ static int open_service(struct sheng_devauth *d, uint8_t which, uint32_t id, uin
     return step(d, which, d->client_env, ClientOpen, a, 2, out);
 }
 
+/* After QTEE refused the RPMB listener's registration with a result (ShengDevauth.h): one registration of an unused id. */
+static void probe_registration(struct sheng_devauth *d)
+{
+    uint8_t id[4];
+    int32_t result = 0;
+    if (d->last_scm || !d->last_result) return;
+    put_le(id, SHENG_DEVAUTH_PROBE_LISTENER, 4);
+    struct qtee_arg reg[3] = {{QteeIB, id, 4, 0}, {QteeIO, NULL, 0, SHENG_DEVAUTH_PROBE_CBO}, {QteeIO, NULL, 0, SHENG_DEVAUTH_PROBE_MEM}};
+    d->probe_scm = qtee_invoke(&d->qtee, d->register_obj, RegisterListener, reg, 3, &result);
+    d->probe_result = d->probe_scm ? 0 : result;
+    d->probe_tried = 1;
+}
+
 int sheng_devauth_open(struct sheng_devauth *d)
 {
     if (!d || d->qtee.dispatch != devauth_dispatch || d->qtee.ctx != d || d->stage != DevauthNone || !d->rpmb ||
@@ -133,7 +155,10 @@ int sheng_devauth_open(struct sheng_devauth *d)
     uint8_t id[4];
     put_le(id, SHENG_RPMB_LISTENER, 4);
     struct qtee_arg reg[3] = {{QteeIB, id, 4, 0}, {QteeIO, NULL, 0, SHENG_DEVAUTH_RPMB_CBO}, {QteeIO, NULL, 0, SHENG_DEVAUTH_RPMB_MEM}};
-    if (step(d, StepRegister, d->register_obj, RegisterListener, reg, 3, NULL)) return -5;
+    if (step(d, StepRegister, d->register_obj, RegisterListener, reg, 3, NULL)) {
+        probe_registration(d);
+        return -5;
+    }
     d->stage = DevauthListener;
     return 0;
 }

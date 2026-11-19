@@ -199,12 +199,20 @@ static void answer_callback(struct qtee_session *s, struct qtee_callback *cb)
     wr32(s->out, (uint32_t)callback_result(r));
 }
 
-/* The record of the callback in s->out once its answer is written (QcomTeeMsg.h). */
-static void record_callback(const struct qtee_session *s, struct qtee_callback_record *r)
+/* The size of the first OB of the callback in s->out, before it is answered; 0 without one or when the argument table does not fit. */
+static uint32_t first_ob_size(const struct qtee_session *s)
+{
+    uint32_t counts;
+    if (callback_args(s->out, s->out_size, &counts) < 0 || !count_of(counts, QteeOB)) return 0;
+    return rd32(s->out + CALLBACK_HDR + 8u * count_of(counts, QteeIB) + 4);
+}
+
+/* The record of the callback in s->out once its answer is written (QcomTeeMsg.h); ob is first_ob_size from before the answer. */
+static void record_callback(const struct qtee_session *s, struct qtee_callback_record *r, uint32_t ob)
 {
     const uint8_t *out = s->out;
     uint32_t counts;
-    *r = (struct qtee_callback_record){rd32(out + 4), rd32(out + 8), rd32(out + 12), 0, 0, (int32_t)rd32(out)};
+    *r = (struct qtee_callback_record){rd32(out + 4), rd32(out + 8), rd32(out + 12), ob, 0, 0, (int32_t)rd32(out)};
     if (callback_args(out, s->out_size, &counts) < 0) return;
     unsigned io_at = count_of(counts, QteeIB) + count_of(counts, QteeOB), oo_at = io_at + count_of(counts, QteeIO);
     if (count_of(counts, QteeIO)) r->io = rd32(out + CALLBACK_HDR + 8u * io_at);
@@ -230,8 +238,9 @@ int qtee_invoke(struct qtee_session *s, uint32_t cxt, uint32_t op, struct qtee_a
         if (answered == QTEE_MAX_CALLBACKS) return QTEE_ERR_TOO_MANY_CALLBACKS;
         ++s->callbacks;
         s->releases += qtee_drain_async(s->out, s->out_size, 1);
+        const uint32_t ob = first_ob_size(s);
         answer_callback(s, &cb);
-        if (s->callbacks <= QTEE_CALLBACK_LOG) record_callback(s, &s->log[s->callbacks - 1]);
+        if (s->callbacks - 1u < QTEE_CALLBACK_LOG) record_callback(s, &s->log[s->callbacks - 1u], ob);
     }
     s->releases += qtee_drain_async(s->out, s->out_size, 0);
     *result = (int32_t)res;

@@ -48,10 +48,10 @@ int qtee_finish_callback(uint8_t *out, uint32_t out_size, const struct qtee_call
 unsigned qtee_drain_async(uint8_t *out, uint32_t out_size, int answering_callback);
 
 /* A callback as QTEE sent it and what went back, for diagnostics: the cxt, op and counts words as they came (transport bits kept), the
- * id in the first IO slot and in the first OO slot after the answer (0 when the message has none, or its argument table runs past the
- * outbound buffer), and the result word written back. */
+ * size of the first OB as QTEE gave it (before the answer), the id in the first IO slot and in the first OO slot after the answer (each
+ * 0 when the message has none, or its argument table runs past the outbound buffer), and the result word written back. */
 #define QTEE_CALLBACK_LOG 8u
-struct qtee_callback_record {uint32_t cxt, op, counts, io, oo; int32_t answer;};
+struct qtee_callback_record {uint32_t cxt, op, counts, ob, io, oo; int32_t answer;};
 
 /* The transport and the local objects, injected so the loop runs on the host. smc: 0 = INVOKE, 1 = CB_RSP; returns 0 and the
  * response type and result, or a negative SCM error. dispatch: a callback on a local object; returns the result to send back. */

@@ -245,7 +245,7 @@ static void callback_round_trip(void)
     CHECK(all_zero(f.out + 64, sizeof f.out - 64));
     /* The record: header words as QTEE sent them, the first IO id, the OO id written back, the answer. */
     CHECK(f.s.log[0].cxt == QTEE_OBJ_LOCAL && f.s.log[0].op == 0 && f.s.log[0].counts == 0x1110);
-    CHECK(f.s.log[0].io == 0x80000002u && f.s.log[0].oo == 0x80000002u && f.s.log[0].answer == 0);
+    CHECK(f.s.log[0].io == 0x80000002u && f.s.log[0].oo == 0x80000002u && f.s.log[0].answer == 0 && f.s.log[0].ob == 20);
     CHECK(f.s.log[1].cxt == 0 && f.s.log[1].counts == 0 && f.s.log[1].answer == 0);
 
     /* A shorter OB and another OO. */
@@ -253,7 +253,7 @@ static void callback_round_trip(void)
     f.mode = 1;
     CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0);
     CHECK(f.seen[0] == 0 && f.seen[1] == 12 && f.seen[2] == 0x80000009u && f.seen[3]);
-    CHECK(f.s.log[0].oo == 0x80000009u && f.s.log[0].answer == 0);
+    CHECK(f.s.log[0].oo == 0x80000009u && f.s.log[0].answer == 0 && f.s.log[0].ob == 20);   /* the size QTEE gave, not the answer's */
 
     /* The OB size never grows past what QTEE gave: the answer becomes UNAVAIL and the size stays. */
     fake_init(&f, callback_step, callback_dispatch);
@@ -356,6 +356,7 @@ static void release_and_retain_answered_here(void)
     /* Records keep the op word with its transport bits; these callbacks carry no objects. */
     CHECK(f.s.log[0].cxt == 0x80000001u && f.s.log[0].op == QTEE_OP_RELEASE && f.s.log[0].answer == 0);
     CHECK(f.s.log[1].op == (0x00010000u | QTEE_OP_RETAIN) && f.s.log[1].counts == 0x0011 && f.s.log[1].answer == 0);
+    CHECK(f.s.log[1].ob == 0);   /* the OB slot of these messages is zero */
     CHECK(f.s.log[2].cxt == 5 && f.s.log[2].answer == QTEE_ERR_UNAVAIL && f.s.log[3].cxt == QTEE_OBJ_NULL);
     CHECK(f.s.log[3].answer == QTEE_ERR_UNAVAIL && f.s.log[3].io == 0 && f.s.log[3].oo == 0 && f.s.log[4].cxt == 0);
 }
@@ -384,7 +385,7 @@ static void records_without_the_table(void)
     f.s.out_size = 128;
     CHECK(qtee_invoke(&f.s, QTEE_OBJ_ROOT, 9, NULL, 0, &result) == 0 && result == 0 && f.dispatched == 0);
     CHECK(f.s.log[0].cxt == QTEE_OBJ_LOCAL && f.s.log[0].op == 0 && f.s.log[0].counts == 0x7f00ff00u);
-    CHECK(f.s.log[0].io == 0 && f.s.log[0].oo == 0 && f.s.log[0].answer == QTEE_ERR_UNAVAIL);
+    CHECK(f.s.log[0].io == 0 && f.s.log[0].oo == 0 && f.s.log[0].ob == 0 && f.s.log[0].answer == QTEE_ERR_UNAVAIL);
 }
 
 static void callback_args_refused(void)

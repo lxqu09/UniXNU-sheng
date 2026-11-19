@@ -2,9 +2,10 @@
 /* The keyboard cover's offline token from the tablet's own devauth trusted application. One session drives QTEE through qtee_invoke:
  * the kernel's privileged client env (ROOT op 5 with a NULL credential), the RPMB listener (0x2000) registered with its shared memory,
  * the QSEECom-compatible app loader (service 122) loading devauth from a buffer, then the application's command 0x2020 once per
- * challenge. While QTEE runs it calls back into three local objects this session hosts: the primordial object (map the listener memory,
- * yield, sleep), the RPMB listener (serve a request with sheng_rpmb_dispatch) and the listener memory, which takes only RELEASE and
- * RETAIN (any other op on it is refused, as Linux refuses it). Plain C shared by the kernel and the host tests; the SMC, the shared
+ * challenge. While QTEE runs it calls back into the local objects this session hosts: the primordial object (map the listener memory,
+ * yield, sleep), the RPMB listener (serve a request with sheng_rpmb_dispatch), and the listener memory and its mapping objects, which
+ * take only RELEASE and RETAIN (any other op on them is refused, as Linux refuses it). Every object sent to QTEE has an id of its own,
+ * as Linux gives each object it sends a fresh id. Plain C shared by the kernel and the host tests; the SMC, the shared
  * memory and the storage belong to the caller. Not re-entrant: the 0x2020 buffers and
  * the RPMB dispatcher's cache are file-scope, so one session on one thread (the devauth thread). */
 #ifndef SHENG_DEVAUTH_H
@@ -16,10 +17,17 @@
 #define SHENG_DEVAUTH_PRIMORDIAL 0x80000000u
 #define SHENG_DEVAUTH_RPMB_CBO 0x80000001u
 #define SHENG_DEVAUTH_RPMB_MEM 0x80000002u
-/* The listener memory's mapping object, the OO of MAP_REGION: the same memory under an id of its own, as Linux qcomtee gives every
- * object it sends QTEE a fresh id (qcomtee_update_msg). Sending the memory object's id back is not proven wrong: it is the one
- * difference from Linux found where QTEE refused the registration with 1 after one callback. */
+/* The listener memory's mapping objects, the OO of each MAP_REGION answer: the same memory under a fresh id, the first one this, the
+ * next ones counting up below SHENG_DEVAUTH_MAP_END, as Linux qcomtee gives every object it sends QTEE a fresh id
+ * (qcomtee_update_msg). Sending the memory object's id back, as cd28 did, is not proven wrong: it was one difference from Linux where
+ * QTEE refused the registration with 1 after one callback. */
 #define SHENG_DEVAUTH_RPMB_MAP 0x80000003u
+#define SHENG_DEVAUTH_MAP_END 0x80000100u
+/* The probe registration (sheng_devauth_open): an unused listener id, with a callback object and the same memory under ids of their own.
+ * The probe's callback object serves nothing. */
+#define SHENG_DEVAUTH_PROBE_LISTENER 0x2fffu
+#define SHENG_DEVAUTH_PROBE_CBO 0x80000101u
+#define SHENG_DEVAUTH_PROBE_MEM 0x80000102u
 #define SHENG_DEVAUTH_CLIENT_REGISTER_LISTENER 87u
 #define SHENG_DEVAUTH_CLIENT_APP_LOADER 122u
 #define SHENG_DEVAUTH_OFFLINE_TOKEN 0x2020u
@@ -36,10 +44,12 @@ struct sheng_devauth {
     uint8_t failed_step;
     struct sheng_rpmb_stats rpmb_stats;
     uint32_t tokens, token_failures;
+    uint32_t next_map;                        /* the next mapping object id */
+    uint8_t probe_tried; int32_t probe_result; int probe_scm;   /* the probe registration: tried, QTEE's result, qtee_invoke's error */
 };
 
 /* Sets qtee.dispatch and qtee.ctx = d (so smc and sleep_ms are called with d) and clears the session state: objects, stage, the
- * failure record, rpmb_stats and the token counters. The caller's fields (qtee buffers and smc, storage, rpmb*, sleep_ms) stay, before
+ * failure record, rpmb_stats, the token counters, the mapping ids and the probe. The caller's fields (qtee buffers and smc, storage, rpmb*, sleep_ms) stay, before
  * or after. sleep_ms may be NULL: YIELD and SLEEP then return at once. It releases no QTEE object: the client env, the listener
  * registration and the application of an earlier session stay in QTEE, so a second session needs a fresh QTEE (registering listener
  * 0x2000 again would be refused). */
@@ -49,7 +59,10 @@ void sheng_devauth_init(struct sheng_devauth *d);
  * bad arguments (open also needs rpmb, and rpmb_pa and rpmb_size page-aligned), which changes nothing, or -5 when QTEE refused:
  * failed_step (1 client_env, 2 open listener service, 3 register, 4 open loader, 5 load, 6 token), last_result (QTEE's result, or the
  * application's status for 6) and last_scm (qtee_invoke's error) say how.
- * Success with a NULL object where one is due, or a token response shorter than 24 bytes, fails with result and scm 0. A failure moves
+ * Success with a NULL object where one is due, or a token response shorter than 24 bytes, fails with result and scm 0.
+ * When QTEE refuses the registration with a result (not an SMC failure), open registers SHENG_DEVAUTH_PROBE_LISTENER once and keeps
+ * what came back in probe_*: QTEE taking it says listener 0x2000 itself is refused (registered already, by firmware before this
+ * kernel, say); the same refusal says the registration path is. Diagnostic only: the session stays failed with step 3's record. A failure moves
  * the stage to DevauthFailed, except a token that QTEE or the application refused or answered short: the application stays loaded
  * and takes the next challenge. */
 int sheng_devauth_open(struct sheng_devauth *d);                                   /* ROOT op 5 → client_env; listener registration */

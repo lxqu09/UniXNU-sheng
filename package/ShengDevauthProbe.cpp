@@ -233,8 +233,8 @@ void logCallbacks() {
     const unsigned have = q.callbacks < QTEE_CALLBACK_LOG ? q.callbacks : QTEE_CALLBACK_LOG;
     for (; gCallbacksLogged < have; ++gCallbacksLogged) {
         const qtee_callback_record &r = q.log[gCallbacksLogged];
-        IOLog("sheng devauth: callback %u: cxt %x op %x counts %x io %x oo %x answer %d\n", gCallbacksLogged + 1, r.cxt, r.op, r.counts,
-              r.io, r.oo, r.answer);
+        IOLog("sheng devauth: callback %u: cxt %x op %x counts %x ob %u io %x oo %x answer %d\n", gCallbacksLogged + 1, r.cxt, r.op,
+              r.counts, r.ob, r.io, r.oo, r.answer);
     }
 }
 // After each session step: the counters into native_devauth_stats, the new callback records into the log.
@@ -363,6 +363,10 @@ bool openSession() {
               "errors %u, ufs failures %u last %x in %s)\n", rc, unsigned(d.failed_step), d.last_result, d.last_scm, d.qtee.callbacks,
               native_devauth_stats[13], d.rpmb_stats.inits, d.rpmb_stats.reads, d.rpmb_stats.writes, d.rpmb_stats.errors,
               native_devauth_stats[18], native_devauth_stats[16], rpmbCallName(native_devauth_stats[17]));
+        // QTEE taking the unused id says 0x2000 itself is refused; the same refusal says the registration path is (ShengDevauth.h).
+        if (d.probe_tried)
+            IOLog("sheng devauth: probe registration of listener %x: result %d, scm %d\n", SHENG_DEVAUTH_PROBE_LISTENER, d.probe_result,
+                  d.probe_scm);
         return false;
     }
     stage(StOpen);
