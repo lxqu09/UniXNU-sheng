@@ -696,6 +696,13 @@ command = "python3 scripts/check-wn8030-host.py; python3 scripts/check-keyboard-
 revision = "29674e0e1ef1baff9bcaf45b82f2564813e09d4e"
 result = "PASS WN8030: 5788 checks, PASS keyboard HID: 5200 iPadOS and 5155 macOS checks, PASS keyboard service: 123 checks, PASS log formats: 67 IOLog calls. Three fingers in a report of count 3 swipe; two fingers scroll; three fingers do not scroll. Not run on hardware."
 
+[[area.evidence]]
+kind = "host"
+reference = "package/KeyboardProbe.cpp"
+command = "python3 scripts/check-log-formats.py; cd ../UniXNU && python3 -I local-tools/kernel-compile-check.py ../UniXNU-sheng/package/KeyboardProbe.cpp --tree OUT/sheng/macos-27.3-26C5035r/sheng_macos/tree --out DIR -I ../UniXNU-sheng/package -I drivers/QcomGeniSpi"
+revision = "2ea1159fc2a26e96e8624d674dca8145b7ac0c00"
+result = "PASS log formats: 67 IOLog calls. The cover's uid and challenge frames log as sends its uid for authentication and sends its authentication challenge instead of asks for authentication (cd30 printed all three as requests). KeyboardProbe.cpp compiles for the macOS 27.3 kernel with no warning. Not run on hardware."
+
 [[area]]
 id = "gpu"
 status = "implemented"
