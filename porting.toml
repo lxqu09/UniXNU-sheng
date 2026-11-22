@@ -1212,6 +1212,13 @@ command = "fastboot boot boot-v4-payload.bigwin-cd31-s2.img; pmset -g batt; iore
 revision = "df42a95d4a33b60f19a732b5e7cdb69047ea0bc9"
 result = "Before the change, on a Mac's USB port: 97 percent and charging, IsCharging Yes with Amperage -502 mA; AdapterDetails 33 W, 4853 mV, 500 mA, family 0xe0004000; AppleRawCurrentCapacity 9 with AppleRawMaxCapacity 9453. System Settings: condition Service Recommended, maximum capacity none. powerd: Failed to find battery pack with ID 0, Failed to create persistent storage (status=0xe00002d8, serviceFlags=4)."
 
+[[area.evidence]]
+kind = "device"
+reference = "package/ShengBattmgr.c"
+command = "fastboot boot boot-v4-payload.bigwin-cd32-s2.img; pmset -g batt; pmset -g ac; ioreg -r -c ShengBattery -l; system_profiler SPPowerDataType"
+revision = "9c93c1a8841868ee883d26ab16eb40b384a2b508"
+result = "On a Mac's USB-C port: 98 percent, AppleRawCurrentCapacity 9248 with AppleRawMaxCapacity 9453 (was 9 on cd31); AdapterDetails and pmset -g ac 5 W, 4647 mV, 1000 mA, family 0xe0004004 (was 33 W); AppleRawExternalConnected Yes. Still IsCharging Yes with Amperage -231 mA, and System Settings still shows Service Recommended with no maximum capacity. The percentage rising while charging is not yet checked: the port gave less than the tablet drew."
+
 [[area]]
 id = "packaging"
 status = "implemented"
