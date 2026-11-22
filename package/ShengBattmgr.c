@@ -294,3 +294,12 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
 #undef HAS
 #undef V
 }
+
+int sheng_battmgr_power_change(int *last_external, int external_known, int external)
+{
+    if (!external_known) return BmPowerSame;
+    const int now = external != 0, before = *last_external;
+    *last_external = now;
+    if (before < 0 || before == now) return BmPowerSame;
+    return now ? BmPowerConnected : BmPowerDisconnected;
+}

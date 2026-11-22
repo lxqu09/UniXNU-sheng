@@ -95,6 +95,12 @@ int sheng_battmgr_receive(ShengBattmgr *b, const uint8_t *data, uint32_t length)
 /* The power source values from the fields read so far. */
 void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s);
 
+/* Plugging or unplugging external power counts as a user action, as an iPad lights its screen: the owner then asks the power
+ * manager for user activity (requestUserActive, as the power key does), meant to wake the display and restart the idle count.
+ * last_external is -1 until a first reading; an unknown reading is not compared. */
+enum {BmPowerSame = 0, BmPowerConnected = 1, BmPowerDisconnected = 2};
+int sheng_battmgr_power_change(int *last_external, int external_known, int external);
+
 #ifdef __cplusplus
 }
 #endif

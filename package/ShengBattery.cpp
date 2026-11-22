@@ -16,6 +16,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -85,6 +86,7 @@ class ShengBattery : public IOPMPowerSource {
     uint32_t ringHead = 0, ringCount = 0;
     volatile uint32_t channelUp = 0, channelChanged = 0, channelLost = 0;
     bool wasUp = false, published = false;
+    int lastExternal = -1;  // the external power last published, -1 before a first reading
     uint32_t refreshes = 0;
     ShengBattmgr bm;
     ShengChargeAuth auth;
@@ -250,6 +252,7 @@ class ShengBattery : public IOPMPowerSource {
         native_battery_stats[10] = (bm.valid >> BmUsbType) & 1 ? bm.value[BmUsbType] : -1;
         native_battery_stats[11] = s.full_mah; native_battery_stats[12] = s.design_mah; native_battery_stats[13] = s.cycles;
         recordRaw();
+        const int change = sheng_battmgr_power_change(&lastExternal, s.external_known, s.external);
         if (!published && !s.charge_known) return;  // no charge reading yet: 0 % would read as an empty battery
         if (!published) {
             // The properties are in place before anyone finds the service.
@@ -257,6 +260,15 @@ class ShengBattery : public IOPMPowerSource {
             registerService();
             native_battery_stats[0] = 4;
         }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        // Plugging or unplugging power counts as a user action (ShengBattmgr.h). powerd gets the request before the source change,
+        // so the battery's shorter display sleep does not dim a display whose cable the user just moved.
+        if (change != BmPowerSame) {
+            if (IOPMrootDomain *root = IOService::getPMRootDomain())
+                root->requestUserActive(this, change == BmPowerConnected ? "sheng power connected" : "sheng power disconnected");
+            IOLog("sheng battery: power %s, user activity requested\n", change == BmPowerConnected ? "connected" : "disconnected");
+        }
+#endif
         updateStatus();
     }
     void counters() {

@@ -358,6 +358,21 @@ int main(void)
     CHECK(s.adapter_family == 0xe000400au && s.adapter_watts == 120);
     board_answers = 0;
 
+    /* Plugging or unplugging external power, once a first reading is in, counts as a user action. An unknown reading (no answer
+     * yet, or the channel restarted) changes nothing and is not compared. */
+    {
+        int last = -1;
+        CHECK(sheng_battmgr_power_change(&last, 0, 1) == BmPowerSame && last == -1);
+        CHECK(sheng_battmgr_power_change(&last, 1, 1) == BmPowerSame && last == 1);
+        CHECK(sheng_battmgr_power_change(&last, 1, 1) == BmPowerSame && last == 1);
+        CHECK(sheng_battmgr_power_change(&last, 1, 0) == BmPowerDisconnected && last == 0);
+        CHECK(sheng_battmgr_power_change(&last, 0, 1) == BmPowerSame && last == 0);
+        CHECK(sheng_battmgr_power_change(&last, 1, 0) == BmPowerSame && last == 0);
+        CHECK(sheng_battmgr_power_change(&last, 1, 1) == BmPowerConnected && last == 1);
+        last = -1;
+        CHECK(sheng_battmgr_power_change(&last, 1, 0) == BmPowerSame && last == 0);
+    }
+
     printf("PASS battery manager: %u checks\n", checks);
     return 0;
 }
