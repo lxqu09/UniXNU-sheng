@@ -178,8 +178,8 @@ public:
     IOWorkLoop *getWorkLoop() const override {return inputLoop;}
     OSString *newTransportString() const override {return OSString::withCString("FIFO");}
     OSString *newProductString() const override {return OSString::withCString("Apple Internal Keyboard / Trackpad");}
-    OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0, 32);}
-    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(0, 32);}
+    OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0ULL, 32);}
+    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(0ULL, 32);}
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
         if (!out) return kIOReturnBadArgument;
         *out = IOBufferMemoryDescriptor::withBytes(kTrackpadDescriptor, sizeof kTrackpadDescriptor, kIODirectionNone);

@@ -57,6 +57,7 @@ class OSNumber : public OSObject {
 public:
     uint64_t value = 0;
     static OSNumber *withNumber(uint64_t v, unsigned) {auto p = new OSNumber; p->value = v; return p;}
+    static OSNumber *withNumber(const char *, unsigned) = delete;
 };
 class IOMemoryDescriptor : public OSObject {
 public:
