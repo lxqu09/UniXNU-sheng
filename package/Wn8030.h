@@ -162,79 +162,10 @@ void wn8030_touchpad_census(struct wn8030_census *census, const uint8_t in[WN803
 /* The census of every report wn8030_touchpad_report has processed (one caller thread; the boot log reads it without a lock). */
 extern struct wn8030_census native_keyboard_census;
 
-/* The touchpad as a pointer, for a system without a driver for touchpad collections (macOS takes only Apple's own trackpads and HID
- * pointers): one finger moves the pointer, two or more scroll, the click is the left button and with two fingers down the right one.
- * A click keeps the button it began as until it ends, however many fingers are down by then: one press is one button. Movement is
- * taken between two reports with the same touching contacts only, so a finger that came, went or was replaced does not jump.
- * `touchpad` is a report wn8030_touchpad_report has already processed (palms lifted); its Y grows away from the user. `out` gets a pointer report: the
- * ID, the buttons, X and Y as signed 16-bit counts, then the vertical and horizontal scroll steps as signed bytes. Returns its length,
- * or 0 when nothing changed. */
-#define WN8030_POINTER_ID 0x1au
-#define WN8030_POINTER_REPORT 8u
 /* The bucket of a gap between two touchpad reports (wn8030_gap_bucket): under 10, 20, 30, 45, 60, 100, 250 ms, then the rest. */
 #define WN8030_GAP_BUCKETS 8u
-struct wn8030_pointer {
-    uint8_t fingers, buttons;
-    uint8_t click;                            /* the button the click held now began as (0: none held) */
-    uint8_t ids[WN8030_TOUCHPAD_FINGERS];     /* the touching fingers' contact ids, ascending */
-    int32_t x, y;            /* where the finger (or the fingers' centre) was */
-    int32_t move_x, move_y;  /* motion not yet sent, in controller counts */
-    int32_t scroll_x, scroll_y;
-    uint32_t at_ms;          /* when the report before arrived (wn8030_pointer_report_at) */
-    /* The timing record (wn8030_pointer_report_at): touchpad reports, pointer reports sent, touches the pause rule restarted, and
-     * the gaps before reports that follow one with a finger down, by wn8030_gap_bucket. */
-    uint32_t reports, sent, restarts;
-    uint32_t gaps[WN8030_GAP_BUCKETS];
-};
-unsigned wn8030_gap_bucket(uint32_t ms);
-unsigned wn8030_pointer_report(struct wn8030_pointer *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT],
-                               uint8_t out[WN8030_POINTER_REPORT]);
-/* The same with the report's arrival time in milliseconds (any origin; the count may wrap). A report more than
- * WN8030_POINTER_GAP_MS after the one before starts from where the fingers are, like a new touch, and drops what was pending: the
- * controller can keep a finger's contact id across a lift and the next touch, and when the report of the lift is lost the touch
- * would read as one leap from where the finger lifted to where it landed. While a finger moves, reports come about every 13 ms. */
 #define WN8030_POINTER_GAP_MS 60u
-unsigned wn8030_pointer_report_at(struct wn8030_pointer *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
-                                  uint8_t out[WN8030_POINTER_REPORT]);
-
-/* A three-finger swipe on the touchpad: left and right switch spaces, up opens Mission Control, down does nothing. Three fingers, not
- * four: on hardware (cd30, 2026-11-20) the cover never sent a contact count (the last byte) above 3 with four fingers on the pad, so
- * four fingers come as three, and the design's fallback applies (three fingers swipe and no longer scroll; two fingers scroll). A
- * frame of more contacts than a report holds, should a cover send one, is taken to come as a report whose count is above 3 with three
- * fingers in it, then reports with count 0 for the rest of that frame (the hybrid mode of Windows precision touchpads, inferred from
- * the community Linux driver's report descriptor); it starts a swipe too. The swipe is the travel of the centre of the three fingers,
- * in controller counts (Y as wn8030_touchpad_report gives it, growing away from the user). */
-#define WN8030_GESTURE_CONTACTS 3u
-#define WN8030_GESTURE_X_COUNTS 490
-#define WN8030_GESTURE_UP_COUNTS 440
-enum wn8030_gesture_action {Wn8030GestureNone, Wn8030GestureNext, Wn8030GesturePrevious, Wn8030GestureMissionControl};
-struct wn8030_gesture {
-    uint8_t active, fired, fingers;
-    uint8_t ids[WN8030_TOUCHPAD_FINGERS];
-    int32_t x0, y0;        /* the start: the centre of the fingers when the group began */
-    uint32_t at_ms;        /* when the report before arrived */
-    uint32_t wide;         /* reports with a contact count above WN8030_TOUCHPAD_FINGERS */
-    uint32_t swipes;       /* actions given (one with no free key slot for it is not sent) */
-    uint32_t ends;         /* swipes ended: by a report with a contact count and no finger touching, or by a pause */
-};
-/* Takes every touchpad report (processed by wn8030_touchpad_report) with its arrival time. Returns 1 when the report belongs to a
- * three-finger swipe and the pointer must not use it, 0 when it is the pointer's. *action is the action to send now: at most one per
- * swipe. A swipe starts on a report with 3 or more contacts and all three of its slots touching: a palm, which wn8030_touchpad_report
- * lifted, leaves a slot that does not touch, and such a report is the pointer's. Travel is taken from such reports only, between those
- * with the contact ids the swipe is measured from (other ids start again from where they are). The swipe lasts until a report with a
- * contact count of 1 or more has no finger touching, or WN8030_POINTER_GAP_MS passes between two reports. A report with count 0 (the
- * rest of a frame) never ends it, and fingers that lift one by one after the action stay inside it. */
-int wn8030_gesture_report(struct wn8030_gesture *g, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
-                          enum wn8030_gesture_action *action);
-
-/* The keyboard usage an action sends: Next the right arrow (0x4f), Previous the left arrow (0x50), MissionControl the up arrow (0x52),
- * None 0. */
-uint8_t wn8030_gesture_usage(enum wn8030_gesture_action action);
-/* The keyboard reports of a shortcut: press is held with left Control (modifier bit 0) added and usage in the first free key slot,
- * release is held as it is. Returns 1 when both are written; returns 0 and writes nothing when held[0] is not WN8030_KEYBOARD_ID, usage
- * is 0, or all six key slots are taken. */
-int wn8030_shortcut_reports(const uint8_t held[WN8030_KEYBOARD_REPORT], uint8_t usage,
-                            uint8_t press[WN8030_KEYBOARD_REPORT], uint8_t release[WN8030_KEYBOARD_REPORT]);
+unsigned wn8030_gap_bucket(uint32_t ms);
 
 /* The reports that release every key, consumer usage and finger (input gated off). */
 void wn8030_release_reports(uint8_t keyboard[WN8030_KEYBOARD_REPORT], uint8_t consumer[WN8030_CONSUMER_REPORT],

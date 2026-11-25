@@ -1,25 +1,19 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The sheng keyboard cover as one HID device: keyboard (report 5), consumer keys (report 6), keyboard power (report 7) and the
-// touchpad (report 0x19), compiled against the selected IOHIDFamily source interface. KeyboardProbe.cpp creates it when the cover
-// attaches, terminates it when the cover detaches and hands it the controller's input reports; only the touchpad report is rewritten
-// (Y from the other edge, palms lifted: wn8030_touchpad_report).
+// The sheng keyboard cover HID devices, compiled against the selected IOHIDFamily source interface. KeyboardProbe.cpp creates the cover
+// service when the cover attaches, terminates it when the cover detaches and hands it the controller's input reports; only the touchpad
+// report is rewritten beforehand (Y from the other edge, palms lifted: wn8030_touchpad_report).
 //
-// One device with a Keyboard, a Touch Pad and Finger collections is what iPadOS's SmartCoverServiceFilter matches (all three usage
-// pairs on one service, a transport without "test"): it turns the touchpad's finger collections into pointer, scroll, scale, rotate
-// and tap events and reads the surface size from SurfaceDimensions. IOHIDDevice lists Application and Physical collections in the
-// usage pairs, so the fingers are Physical collections. The event driver derives SurfaceDimensions from the X and Y physical ranges
-// and converts only centimetres (unit 0x11) to millimetres, so the extents are given in centimetres: 9.35 x 5.55 cm.
+// On iPadOS, one device with Keyboard, Touch Pad and Finger collections is what SmartCoverServiceFilter matches (all three usage pairs
+// on one service, a transport without "test"): it turns the touchpad's finger collections into pointer, scroll, scale, rotate and tap
+// events and reads the surface size from SurfaceDimensions (9.35 x 5.55 cm in unit 0x11). Keyboard Power (keyboard page 0x66) as a
+// feature and an input element drives KeyboardEnabled so the on-screen keyboard appears while the cover is folded or closed.
 //
-// Keyboard Power (keyboard page 0x66) as a feature and an input element is the event driver's KeyboardEnabled state: the system shows
-// the on-screen keyboard while it is 0. The probe sends 0 while the cover is folded behind the tablet or closed over it.
-//
-// macOS takes the same keyboard and consumer keys, but neither of the other two: Keyboard Power is its power key (held down for as long
-// as the cover is open: the display dimmed and slept, and no key did anything), and its HID event driver makes no pointer events from a
-// touchpad's finger collections ("createEventForDigitizerCollection generates null event"; only Apple's own trackpads have a driver).
-// There the device is a keyboard and a pointer: the touchpad report becomes relative motion, scroll steps and two buttons
-// (Wn8030.c wn8030_pointer_report_at, with each report's arrival time), and the folded cover is silenced by KeyboardProbe.cpp alone.
-// Three fingers on the touchpad are not a pointer: a swipe left or right sends Control + Right or Left Arrow (next or previous space)
-// and one up sends Control + Up Arrow (Mission Control), as keyboard reports on top of the keys held (Wn8030.c wn8030_gesture_report).
+// On macOS, Keyboard Power is omitted (macOS treats usage 0x66 as the system power key), and the cover splits into two IOHIDDevice
+// instances: ShengKeyboardCover stays a generic I2C HID keyboard + consumer device (VID 0x15d9, PID 0x00a3, HIDDefaultBehavior = true) so
+// Apple's built-in TopCase keyboard mapper never alters Xiaomi's key layout, while ShengKeyboardCover owns a child ShengTrackpadCover
+// (Transport = "FIFO", VID = 0, PID = 0, Built-In = true, no HIDDefaultBehavior) that matches AppleTopCaseDriverV2's Mac MTP MT
+// personality, serves the 6 static Apple Multitouch device-property Feature Reports (Family ID 110, 93.50 x 55.50 mm surface), and
+// emits MTCompactV7 (report 0x31) contact frames assembled by wn8030_mt_report.
 #include <IOKit/hid/IOHIDDevice.h>
 #include <kern/clock.h>
 #include "Wn8030.h"
@@ -29,7 +23,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 
-// 1: the touchpad is a pointer and there is no Keyboard Power (macOS).
+// 1: macOS dual-device keyboard + built-in Apple Multitouch trackpad; 0: iPadOS single SmartCover HID device.
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #define NATIVE_COVER_POINTER 1
 #else
@@ -70,18 +64,7 @@ const uint8_t kDescriptor[] COVER_CONST = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x06,
     0x19, 0x00, 0x2a, 0xff, 0x02, 0x15, 0x00, 0x26, 0xff, 0x02, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
     0xc0,
-#if NATIVE_COVER_POINTER
-    // Pointer: two buttons, X and Y as signed 16-bit relative counts, the wheel and the horizontal pan as signed bytes.
-    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x1a, 0x09, 0x01, 0xa1, 0x00,
-    0x05, 0x09, 0x19, 0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,
-    0x95, 0x06, 0x81, 0x03,
-    // Raw counts at 828 counts/inch. Physical extents are thousandths of an inch; push/pop keeps units off the scroll axes.
-    0xa4, 0x65, 0x13, 0x55, 0x0d, 0x37, 0x6b, 0x65, 0xff, 0xff, 0x47, 0x95, 0x9a, 0x00, 0x00,
-    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xb4,
-    0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
-    0x05, 0x0c, 0x0a, 0x38, 0x02, 0x81, 0x06,
-    0xc0, 0xc0,
-#else
+#if !NATIVE_COVER_POINTER
     // Touchpad: two buttons, three fingers (tip, in range, confidence, contact id, X 0..3047, Y 0..2031), contact count; the contact
     // count maximum as a feature.
     0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x19,
@@ -94,6 +77,58 @@ const uint8_t kDescriptor[] COVER_CONST = {
 #endif
 };
 #undef FINGER
+
+#if NATIVE_COVER_POINTER
+// Apple FIFO Multitouch trackpad descriptor: Mouse (0x01:0x02, matching Mac MTP MT's DeviceUsagePairs), Touch Pad (0x0d:0x05), and
+// Apple Vendor Multitouch (0xff00:0x0c) carrying MTCompactV7 input report 0x31 (up to 144 bytes) and the 6 static device-property
+// Feature Reports read by AppleMultitouchDevice::_cacheDeviceProperties.
+const uint8_t kTrackpadDescriptor[] COVER_CONST = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+    0x85, 0x02, 0x09, 0x01, 0xa1, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
+    0x95, 0x07, 0x81, 0x03,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
+    0xc0, 0xc0,
+
+    0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01,
+    0x85, 0x3f, 0x09, 0x54, 0x15, 0x00, 0x25, 0x0f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    0xc0,
+
+    0x06, 0x00, 0xff, 0x09, 0x0c, 0xa1, 0x01,
+    0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08,
+    0x85, 0x31, 0x09, 0x01, 0x95, 0x8f, 0x81, 0x02,
+    0x85, 0xd1, 0x09, 0x01, 0x95, 0x01, 0xb1, 0x02,
+    0x85, 0xd3, 0x09, 0x01, 0x95, 0x0e, 0xb1, 0x02,
+    0x85, 0xd9, 0x09, 0x01, 0x95, 0x10, 0xb1, 0x02,
+    0x85, 0xd0, 0x09, 0x01, 0x95, 0x0f, 0xb1, 0x02,
+    0x85, 0xa1, 0x09, 0x01, 0x95, 0x06, 0xb1, 0x02,
+    0x85, 0x7f, 0x09, 0x01, 0x95, 0x02, 0xb1, 0x02,
+    0xc0,
+};
+
+// Static Feature Reports (report ID byte + payload bytes).
+const uint8_t kFeatureD1[] COVER_CONST = {0xd1, 0x6e};
+const uint8_t kFeatureD3[] COVER_CONST = {
+    0xd3, 0x01, 18, 26, 0x07, 0x95, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00
+};
+// Width = 9350 (93.50 mm), Height = 5550 (55.50 mm), minX = -4674, minY = 0, maxX = +4674, maxY = +5550.
+const uint8_t kFeatureD9[] COVER_CONST = {
+    0xd9,
+    0x86, 0x24, 0x00, 0x00,
+    0xae, 0x15, 0x00, 0x00,
+    0xbe, 0xed,
+    0x00, 0x00,
+    0x42, 0x12,
+    0xae, 0x15
+};
+const uint8_t kFeatureD0[] COVER_CONST = {
+    0xd0, 0x02, 0x01, 0x00, 0x10, 0x01, 0x00, 0x1a, 0x00, 0x02, 0x10, 0x02, 0x01, 0x0c, 0x02, 0x00
+};
+const uint8_t kFeatureA1[] COVER_CONST = {0xa1, 0x00, 0x00, 0x04, 0x00, 0x00, 0x02};
+const uint8_t kFeature7F[] COVER_CONST = {0x7f, 0x00, 0x00};
+constexpr uint32_t kLongestTrackpadReport = WN8030_MT_MAX_REPORT;
+#endif
+
 [[maybe_unused]] constexpr uint8_t kKeyboardId = 0x05, kPowerId = 0x07, kTouchpadId = 0x19, kMaxContacts = 3;
 constexpr uint32_t kLongestReport = 21;
 
@@ -106,6 +141,107 @@ extern "C" {volatile int32_t native_keyboard_hid_stats[6];}
 // The controller's counters (KeyboardProbe.cpp: stage, interrupts, frames read, I2C failures and the rest).
 extern "C" volatile int32_t native_keyboard_stats[17];
 
+#if NATIVE_COVER_POINTER
+class ShengTrackpadCover : public IOHIDDevice {
+    OSDeclareDefaultStructors(ShengTrackpadCover)
+    IOWorkLoop *inputLoop = nullptr;
+    IOCommandGate *gate = nullptr;
+    IOBufferMemoryDescriptor *inputReport = nullptr;
+    bool gateAdded = false, stopping = false, reporting = false;
+
+    static IOReturn submitAction(OSObject *owner, void *bytes, void *length, void *, void *) {
+        ShengTrackpadCover *self = OSDynamicCast(ShengTrackpadCover, owner);
+        if (!self) return kIOReturnBadArgument;
+        const uintptr_t count = reinterpret_cast<uintptr_t>(length);
+        if (self->stopping || self->reporting) return kIOReturnNotReady;
+        if (!self->inputReport || !count || count > kLongestTrackpadReport) return kIOReturnBadArgument;
+        self->reporting = true;
+        self->inputReport->setLength(count);
+        const IOReturn result = self->inputReport->writeBytes(0, bytes, count) == count
+            ? self->handleReport(self->inputReport, kIOHIDReportTypeInput, 0) : kIOReturnNoSpace;
+        self->reporting = false;
+        if (result) {native_keyboard_hid_stats[2] = native_keyboard_hid_stats[2] + 1; native_keyboard_hid_stats[5] = result;}
+        else native_keyboard_hid_stats[1] = native_keyboard_hid_stats[1] + 1;
+        return result;
+    }
+
+public:
+    using IOHIDDevice::getReport;
+    using IOHIDDevice::setReport;
+    void deliver(const uint8_t *bytes, uint32_t length) {
+        if (!gate || !bytes || !length || length > kLongestTrackpadReport) return;
+        uint8_t copy[kLongestTrackpadReport];
+        memcpy(copy, bytes, length);
+        gate->runAction(&ShengTrackpadCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));
+    }
+
+    IOWorkLoop *getWorkLoop() const override {return inputLoop;}
+    OSString *newTransportString() const override {return OSString::withCString("FIFO");}
+    OSString *newProductString() const override {return OSString::withCString("Apple Internal Keyboard / Trackpad");}
+    OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0, 32);}
+    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(0, 32);}
+    IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
+        if (!out) return kIOReturnBadArgument;
+        *out = IOBufferMemoryDescriptor::withBytes(kTrackpadDescriptor, sizeof kTrackpadDescriptor, kIODirectionNone);
+        return *out ? kIOReturnSuccess : kIOReturnNoMemory;
+    }
+    IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override {
+        if (!report || type != kIOHIDReportTypeFeature) return kIOReturnUnsupported;
+        const uint8_t *bytes = nullptr;
+        IOByteCount total = 0;
+        switch (static_cast<uint8_t>(options & 0xff)) {
+        case 0xd1: bytes = kFeatureD1; total = sizeof kFeatureD1; break;
+        case 0xd3: bytes = kFeatureD3; total = sizeof kFeatureD3; break;
+        case 0xd9: bytes = kFeatureD9; total = sizeof kFeatureD9; break;
+        case 0xd0: bytes = kFeatureD0; total = sizeof kFeatureD0; break;
+        case 0xa1: bytes = kFeatureA1; total = sizeof kFeatureA1; break;
+        case 0x7f: bytes = kFeature7F; total = sizeof kFeature7F; break;
+        default: return kIOReturnUnsupported;
+        }
+        if (IOBufferMemoryDescriptor *buf = OSDynamicCast(IOBufferMemoryDescriptor, report)) {
+            if (buf->getCapacity() < total) return kIOReturnNoSpace;
+            buf->setLength(total);
+        } else if (report->getLength() < total) {
+            return kIOReturnNoSpace;
+        }
+        native_keyboard_hid_stats[4] = native_keyboard_hid_stats[4] + 1;
+        return report->writeBytes(0, bytes, total) == total ? kIOReturnSuccess : kIOReturnNoSpace;
+    }
+    IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits) override {
+        if (!report || (type != kIOHIDReportTypeOutput && type != kIOHIDReportTypeFeature)) return kIOReturnUnsupported;
+        return kIOReturnSuccess;
+    }
+    bool start(IOService *provider) override {
+        inputLoop = IOWorkLoop::workLoop();
+        if (!inputLoop) return false;
+        gate = IOCommandGate::commandGate(this);
+        if (!gate || inputLoop->addEventSource(gate) != kIOReturnSuccess) return false;
+        gateAdded = true;
+        inputReport = IOBufferMemoryDescriptor::withCapacity(kLongestTrackpadReport, kIODirectionNone);
+        if (!inputReport) return false;
+        if (!setProperty("Built-In", true)) return false;
+        if (!IOHIDDevice::start(provider)) return false;
+        native_keyboard_hid_stats[0] = native_keyboard_hid_stats[0] + 1;
+        return true;
+    }
+    void stop(IOService *provider) override {
+        if (gateAdded) gate->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+            static_cast<ShengTrackpadCover *>(owner)->stopping = true;
+            return kIOReturnSuccess;
+        });
+        IOHIDDevice::stop(provider);
+    }
+    void free() override {
+        if (gateAdded) inputLoop->removeEventSource(gate);
+        OSSafeReleaseNULL(inputReport);
+        OSSafeReleaseNULL(gate);
+        OSSafeReleaseNULL(inputLoop);
+        IOHIDDevice::free();
+    }
+};
+OSDefineMetaClassAndStructors(ShengTrackpadCover, IOHIDDevice)
+#endif
+
 class ShengKeyboardCover : public IOHIDDevice {
     OSDeclareDefaultStructors(ShengKeyboardCover)
     IOWorkLoop *inputLoop = nullptr;
@@ -114,16 +250,12 @@ class ShengKeyboardCover : public IOHIDDevice {
     IOBufferMemoryDescriptor *inputReport = nullptr;
     bool gateAdded = false, stopping = false, reporting = false;
 #if NATIVE_COVER_POINTER
-    struct wn8030_pointer pointer = {};
+    ShengTrackpadCover *trackpad = nullptr;
+    struct wn8030_mt mt = {};
     uint32_t timingAt = 0;
     bool timingSent = false;
-    struct wn8030_gesture gesture = {};
-    // The last keyboard report from the cover, to put the swipe's shortcut on top of the keys held.
-    uint8_t heldKeys[WN8030_KEYBOARD_REPORT] = {WN8030_KEYBOARD_ID};
-    // In the log, as the device takes them (wn8030_touchpad_report processed them): the first touchpad reports with more than the
-    // three contacts the cover holds fingers for, and the reports that ended the first swipes, each with the report after it.
-    unsigned wideLogged = 0, endsLogged = 0;
-    const char *nextMark = nullptr;   // the marker of the next report, which follows one logged
+    unsigned wideLogged = 0;
+    const char *nextMark = nullptr;
 
     void logTouchpad(const uint8_t *bytes, const char *mark) {
         char hex[2 * WN8030_TOUCHPAD_REPORT + 1];
@@ -132,14 +264,14 @@ class ShengKeyboardCover : public IOHIDDevice {
     }
 
     // ShengTouchpadTiming, for `ioreg -r -c ShengKeyboardCover`: 32-bit little-endian words, layout 1, the touchpad reports, the
-    // pointer reports sent, the touches the pause rule restarted, the gap buckets (Wn8030.h wn8030_gap_bucket), then the controller's
+    // MTCompactV7 frames sent, the contacts the jump rule retired, the gap buckets (Wn8030.h wn8030_gap_bucket), then the controller's
     // 17 counters. Published at device start, at most once a second of report time, and with each keep-awake command (tick).
     void publishTiming(uint32_t now) {
         if (timingSent && now - timingAt < 1000) return;
         timingSent = true; timingAt = now;
         uint32_t words[4 + WN8030_GAP_BUCKETS + 17];
-        words[0] = 1; words[1] = pointer.reports; words[2] = pointer.sent; words[3] = pointer.restarts;
-        for (unsigned i = 0; i < WN8030_GAP_BUCKETS; ++i) words[4 + i] = pointer.gaps[i];
+        words[0] = 1; words[1] = mt.reports; words[2] = mt.sent; words[3] = mt.restarts;
+        for (unsigned i = 0; i < WN8030_GAP_BUCKETS; ++i) words[4 + i] = mt.gaps[i];
         for (unsigned i = 0; i < 17; ++i) words[4 + WN8030_GAP_BUCKETS + i] = static_cast<uint32_t>(native_keyboard_stats[i]);
         setProperty("ShengTouchpadTiming", words, sizeof words);
     }
@@ -174,51 +306,27 @@ class ShengKeyboardCover : public IOHIDDevice {
 public:
     using IOHIDDevice::getReport;
     using IOHIDDevice::setReport;
+#if NATIVE_COVER_POINTER
+    ShengTrackpadCover *trackpadDevice() const {return trackpad;}
+#endif
     void submit(const uint8_t *bytes, uint32_t length) {
         if (!gate || !bytes || !length || length > kLongestReport) return;
 #if NATIVE_COVER_POINTER
-        // Called from the probe's thread only, which owns the pointer state.
-        uint8_t moved[WN8030_POINTER_REPORT];
-        if (bytes[0] == kKeyboardId && length == WN8030_KEYBOARD_REPORT) memcpy(heldKeys, bytes, length);
         if (bytes[0] == kTouchpadId) {
-            if (length != WN8030_TOUCHPAD_REPORT) return;
+            if (stopping || !trackpad || length != WN8030_TOUCHPAD_REPORT) return;
             uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
             const uint32_t now = static_cast<uint32_t>(ns / 1000000);
-            enum wn8030_gesture_action action = Wn8030GestureNone;
-            const uint32_t ends = gesture.ends;
-            const int swiped = wn8030_gesture_report(&gesture, bytes, now, &action);
-            // What the log keeps of this report (wideLogged, endsLogged): the end of a swipe before a wide report.
             const char *mark = nextMark;
             nextMark = nullptr;
-            if (gesture.ends != ends && endsLogged < 4) {++endsLogged; mark = " (swipe end)"; nextMark = " (after the end)";}
-            else if (!mark && bytes[WN8030_TOUCHPAD_REPORT - 1] > kMaxContacts && wideLogged < 4) {
+            if (!mark && bytes[WN8030_TOUCHPAD_REPORT - 1] > kMaxContacts && wideLogged < 4) {
                 ++wideLogged; mark = ""; nextMark = " (the one after)";
             }
             if (mark) logTouchpad(bytes, mark);
-            if (swiped) {
-                // The swipe is not the pointer's, but a button held by a finger from before it is let go of.
-                const uint8_t none[WN8030_TOUCHPAD_REPORT] = {kTouchpadId};
-                const unsigned idle = wn8030_pointer_report_at(&pointer, none, now, moved);
-                if (idle) deliver(moved, idle);
-                publishTiming(now);
-                if (action != Wn8030GestureNone) {
-                    // Control and the arrow on top of the keys held; with all six key slots taken there is no room for the arrow.
-                    static const char *const kActions[] = {"", "next space", "previous space", "Mission Control"};
-                    uint8_t press[WN8030_KEYBOARD_REPORT], release[WN8030_KEYBOARD_REPORT];
-                    const bool sent = wn8030_shortcut_reports(heldKeys, wn8030_gesture_usage(action), press, release);
-                    if (sent) {
-                        deliver(press, sizeof press);
-                        deliver(release, sizeof release);
-                    }
-                    IOLog("sheng keyboard: three-finger swipe, %s%s (swipes %u, wide reports %u)\n", kActions[action],
-                          sent ? "" : ", not sent", gesture.swipes, gesture.wide);
-                }
-                return;
-            }
-            length = wn8030_pointer_report_at(&pointer, bytes, now, moved);
+            struct wn8030_mt_batch batch;
+            const unsigned count = wn8030_mt_report(&mt, bytes, now, &batch);
             publishTiming(now);
-            if (!length) return;
-            bytes = moved;
+            for (unsigned i = 0; i < count; ++i) trackpad->deliver(batch.data[i], batch.length[i]);
+            return;
         }
 #endif
         deliver(bytes, length);
@@ -289,7 +397,29 @@ public:
         if (!inputReport) return false;
         // The generic HID event personality, as for any keyboard; not built in.
         if (!setProperty("HIDDefaultBehavior", true)) return false;
-        if (!IOHIDDevice::start(provider)) return false;
+#if NATIVE_COVER_POINTER
+        // Child-before-parent startup: start ShengTrackpadCover before this->IOHIDDevice::start(provider) registers
+        // ShengKeyboardCover, and terminate + release the child if parent registration fails.
+        trackpad = new ShengTrackpadCover;
+        IOService *tpService = trackpad;
+        bool tpAttached = false, tpStarted = false;
+        if (tpService && tpService->init()) {
+            tpAttached = tpService->attach(provider);
+            tpStarted = tpAttached && tpService->start(provider);
+        }
+        if (!tpStarted) {
+            if (tpAttached) tpService->detach(provider);
+            OSSafeReleaseNULL(trackpad);
+            return false;
+        }
+#endif
+        if (!IOHIDDevice::start(provider)) {
+#if NATIVE_COVER_POINTER
+            trackpad->terminate();
+            OSSafeReleaseNULL(trackpad);
+#endif
+            return false;
+        }
         native_keyboard_hid_stats[0] = native_keyboard_hid_stats[0] + 1;
 #if NATIVE_COVER_POINTER
         uint64_t ns;
@@ -303,9 +433,18 @@ public:
             static_cast<ShengKeyboardCover *>(owner)->stopping = true;
             return kIOReturnSuccess;
         });
+#if NATIVE_COVER_POINTER
+        if (trackpad) {
+            trackpad->terminate();
+            OSSafeReleaseNULL(trackpad);
+        }
+#endif
         IOHIDDevice::stop(provider);
     }
     void free() override {
+#if NATIVE_COVER_POINTER
+        OSSafeReleaseNULL(trackpad);
+#endif
         if (gateAdded) inputLoop->removeEventSource(gate);
         OSSafeReleaseNULL(inputReport);
         OSSafeReleaseNULL(gate);
