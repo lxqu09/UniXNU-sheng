@@ -240,6 +240,43 @@ int wn8030_shortcut_reports(const uint8_t held[WN8030_KEYBOARD_REPORT], uint8_t 
 void wn8030_release_reports(uint8_t keyboard[WN8030_KEYBOARD_REPORT], uint8_t consumer[WN8030_CONSUMER_REPORT],
                             uint8_t touchpad[WN8030_TOUCHPAD_REPORT]);
 
+/* Native Apple Multitouch trackpad framing (MTCompactV7, report ID 0x31) for macOS: assembles 1..8-finger PTP hybrid packets,
+ * maps controller contacts onto slot IDs 1..15, retires contacts that jump across the pad after > 60 ms, and appends a 4-byte
+ * empty convergence frame whenever the last touching contact lifts with no button held. */
+#define WN8030_MT_ID 0x31u
+#define WN8030_MT_SLOTS 15u
+#define WN8030_MT_MAX_FINGERS 8u
+#define WN8030_MT_MAX_REPORT 144u
+#define WN8030_MT_MAX_OUT 3u
+#define WN8030_MT_JUMP_COUNTS 300
+#define WN8030_MT_STAGE_TIMEOUT_MS 8u
+
+struct wn8030_mt_slot {
+    uint8_t active, contact_id, touching;
+    uint16_t x, y;
+};
+struct wn8030_mt_finger {
+    uint8_t contact_id;
+    uint16_t x, y;
+};
+struct wn8030_mt {
+    struct wn8030_mt_slot slots[WN8030_MT_SLOTS];
+    struct wn8030_mt_finger staged[WN8030_MT_MAX_FINGERS];
+    uint8_t staged_count, staged_packets_left, staged_buttons;
+    uint32_t staged_at_ms;
+    uint8_t buttons, fingers_down, ts_started;
+    uint32_t at_ms, last_ts21;
+    uint32_t reports, sent, restarts, wide;
+    uint32_t gaps[WN8030_GAP_BUCKETS];
+};
+struct wn8030_mt_batch {
+    unsigned count;
+    uint32_t length[WN8030_MT_MAX_OUT];
+    uint8_t data[WN8030_MT_MAX_OUT][WN8030_MT_MAX_REPORT];
+};
+unsigned wn8030_mt_report(struct wn8030_mt *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT], uint32_t now_ms,
+                          struct wn8030_mt_batch *out);
+
 #ifdef __cplusplus
 }
 #endif
