@@ -321,7 +321,8 @@ static void mt_pack_contact(uint8_t c[9], uint16_t x, uint16_t y, uint8_t cstate
     } else {
         c[4] = 100u; c[5] = 100u; c[6] = 30u; c[7] = pressure;
     }
-    c[8] = (uint8_t)(slot_id & 0x0fu);
+    /* Bits 5..7 are the angle, 4 for none (Linux hid-magicmouse reads (tdata[8] >> 5) - 4); bit 4 stays clear. */
+    c[8] = (uint8_t)((slot_id & 0x0fu) | (4u << 5));
 }
 
 static void mt_stage_add(struct wn8030_mt_finger *list, uint8_t *count, uint8_t id, uint16_t x, uint16_t y)
@@ -400,11 +401,16 @@ static void mt_commit_frame(struct wn8030_mt *state, const struct wn8030_mt_fing
         int slot = finger_slot[i];
         uint8_t cstate = 4u;
         if (slot < 0) {
-            for (unsigned s = 0; s < WN8030_MT_SLOTS; ++s) {
-                if (!(used_mask & (uint16_t)(1u << s))) {
-                    slot = (int)s;
-                    used_mask |= (uint16_t)(1u << s);
-                    break;
+            /* MultitouchSupport ends a path only after a frame without its slot (mt_CleanupOldPaths): a slot the last frame
+             * lifted waits one frame, unless no other slot is free. */
+            for (unsigned pass = 0; pass < 2 && slot < 0; ++pass) {
+                const uint16_t avoid = (uint16_t)(used_mask | (pass ? 0u : state->retired_last));
+                for (unsigned s = 0; s < WN8030_MT_SLOTS; ++s) {
+                    if (!(avoid & (uint16_t)(1u << s))) {
+                        slot = (int)s;
+                        used_mask |= (uint16_t)(1u << s);
+                        break;
+                    }
                 }
             }
             if (slot < 0) continue;
@@ -429,6 +435,11 @@ static void mt_commit_frame(struct wn8030_mt *state, const struct wn8030_mt_fing
 
     if (nrecords == 0 && button == state->buttons) return;
     state->buttons = button;
+    uint16_t retired_mask = 0;
+    for (unsigned s = 0; s < WN8030_MT_SLOTS; ++s) {
+        if (retired_slot[s]) retired_mask |= (uint16_t)(1u << s);
+    }
+    state->retired_last = retired_mask;
 
     mt_pack_header(frame, button, mt_next_ts21(state, frame_ms));
     out->length[out->count] = 4u + 9u * nrecords;
@@ -441,6 +452,7 @@ static void mt_commit_frame(struct wn8030_mt *state, const struct wn8030_mt_fing
         out->length[out->count] = 4u;
         ++out->count;
         ++state->sent;
+        state->retired_last = 0;   /* the empty frame lacks every slot */
     }
 }
 

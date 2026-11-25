@@ -196,6 +196,8 @@ struct wn8030_mt {
     uint8_t staged_count, staged_packets_left, staged_buttons;
     uint32_t staged_at_ms;
     uint8_t buttons, fingers_down, ts_started;
+    /* The slots the last frame sent lifted (state 7): a landing contact takes another while one is free. */
+    uint16_t retired_last;
     uint32_t at_ms, last_ts21;
     uint32_t reports, sent, restarts, wide;
     uint32_t gaps[WN8030_GAP_BUCKETS];

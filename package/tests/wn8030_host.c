@@ -46,7 +46,7 @@ static void swipe_report(uint8_t r[21], uint8_t count, unsigned n, const uint16_
 
 struct v7_contact {
     int32_t mt_x, mt_y;
-    uint8_t finger, state, major, minor, size, pressure, slot_id, flags;
+    uint8_t finger, state, major, minor, size, pressure, slot_id, flags, orientation;
 };
 
 struct v7_frame {
@@ -82,7 +82,8 @@ static int unpack_v7(const uint8_t *buf, uint32_t len, struct v7_frame *out)
         out->c[i].size = p[6];
         out->c[i].pressure = p[7];
         out->c[i].slot_id = (uint8_t)(p[8] & 0x0fu);
-        out->c[i].flags = (uint8_t)(p[8] >> 4);
+        out->c[i].flags = (uint8_t)((p[8] >> 4) & 1u);
+        out->c[i].orientation = (uint8_t)(p[8] >> 5);   /* Linux hid-magicmouse: (tdata[8] >> 5) - 4, so 4 is no angle */
     }
     return 1;
 }
@@ -414,7 +415,7 @@ int main(int argc, char **argv)
             CHECK(f0.c[1].mt_x == 4674 && f0.c[1].mt_y == 5550);
             CHECK(f0.c[2].mt_x >= -2 && f0.c[2].mt_x <= 2 && f0.c[2].mt_y == 2774);
             for (unsigned i = 0; i < 3; ++i) {
-                CHECK(f0.c[i].slot_id >= 1 && f0.c[i].slot_id <= 15 && f0.c[i].flags == 0);
+                CHECK(f0.c[i].slot_id >= 1 && f0.c[i].slot_id <= 15 && f0.c[i].flags == 0 && f0.c[i].orientation == 4);
                 CHECK(f0.c[i].finger == 2 && f0.c[i].state == 3);
                 CHECK(f0.c[i].major == 100 && f0.c[i].minor == 100 && f0.c[i].size == 30 && f0.c[i].pressure == 10);
             }
@@ -442,7 +443,7 @@ int main(int argc, char **argv)
             CHECK(wn8030_mt_report(&mt, r, 0x1ffff8u + 26u, &b) == 2 && b.count == 2);
             CHECK(b.length[0] == 13 && unpack_v7(b.data[0], b.length[0], &f0) && f0.count == 1 && f0.ts21 == 18u);
             CHECK(f0.c[0].slot_id == slot && f0.c[0].state == 7);
-            CHECK(f0.c[0].major == 0 && f0.c[0].minor == 0 && f0.c[0].size == 0 && f0.c[0].pressure == 0);
+            CHECK(f0.c[0].major == 0 && f0.c[0].minor == 0 && f0.c[0].size == 0 && f0.c[0].pressure == 0 && f0.c[0].orientation == 4);
             CHECK(b.length[1] == 4 && unpack_v7(b.data[1], b.length[1], &f1) && f1.count == 0 && f1.button == 0 && f1.ts21 == 19u);
 
             /* Subsequent idle empty reports are suppressed. */
@@ -575,6 +576,32 @@ int main(int argc, char **argv)
                 }
             }
             CHECK(retired == 5 && landed == 5 && (old_mask & new_mask) == 0);
+        }
+        /* 6. A slot lifted in one frame is not taken by a contact that lands in the next frame (MultitouchSupport ends a path
+         * only after a frame without its slot): thumb rests, index taps twice. */
+        memset(&mt, 0, sizeof mt);
+        {
+            const uint16_t xs[2] = {600, 1500}, ys[2] = {400, 1200};
+            const uint8_t ids[2] = {1, 2};
+            swipe_report(r, 2, 2, xs, ys, ids);
+            CHECK(wn8030_mt_report(&mt, r, 7000, &b) == 1 && unpack_v7(b.data[0], b.length[0], &f0) && f0.count == 2);
+            const uint8_t thumb = f0.c[0].slot_id, index = f0.c[1].slot_id;
+            swipe_report(r, 1, 1, xs, ys, ids);   /* the index lifts */
+            CHECK(wn8030_mt_report(&mt, r, 7013, &b) == 1 && unpack_v7(b.data[0], b.length[0], &f0) && f0.count == 2);
+            CHECK(f0.c[0].slot_id == index && f0.c[0].state == 7 && f0.c[1].slot_id == thumb && f0.c[1].state == 4);
+            const uint8_t ids2[2] = {1, 3};
+            swipe_report(r, 2, 2, xs, ys, ids2);   /* the index lands again at once */
+            CHECK(wn8030_mt_report(&mt, r, 7026, &b) == 1 && unpack_v7(b.data[0], b.length[0], &f1) && f1.count == 2);
+            CHECK(f1.c[0].slot_id == thumb && f1.c[0].state == 4);
+            CHECK(f1.c[1].state == 3 && f1.c[1].slot_id != index && f1.c[1].slot_id != thumb);
+            const uint8_t second = f1.c[1].slot_id;
+            swipe_report(r, 1, 1, xs, ys, ids2);   /* and lifts */
+            CHECK(wn8030_mt_report(&mt, r, 7039, &b) == 1 && unpack_v7(b.data[0], b.length[0], &f0));
+            CHECK(f0.count == 2 && f0.c[0].slot_id == second && f0.c[0].state == 7);
+            const uint8_t ids3[2] = {1, 4};
+            swipe_report(r, 2, 2, xs, ys, ids3);   /* the second tap's slot rests one frame too; the first one's is free again */
+            CHECK(wn8030_mt_report(&mt, r, 7052, &b) == 1 && unpack_v7(b.data[0], b.length[0], &f2) && f2.count == 2);
+            CHECK(f2.c[1].state == 3 && f2.c[1].slot_id != second && f2.c[1].slot_id != thumb);
         }
     }
     printf("PASS WN8030: %u checks\n", checks);
