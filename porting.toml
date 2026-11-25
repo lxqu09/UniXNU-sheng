@@ -994,13 +994,6 @@ result = "Driver and board host checks passed with ASan/UBSan, including scan ch
 
 [[area.evidence]]
 kind = "host"
-reference = "package/WifiScan.h"
-revision = "a101f6f7fa241a59f4c7c410e39cc451a24b39b9"
-command = "python3 -I scripts/check-wifi-scan-host.py; python3 -I scripts/check-wifi-association.py; python3 -I scripts/check-wifi-control.py; python3 scripts/build-wifi-userspace.py OUT macos27; PYTHONPATH=../UniXNU/scripts python3 scripts/build-ath12k-wifi.py drivers/Ath12kWifi OUT"
-result = "PASS: wifi scan host tests (54 checks); Ath12kWifi EC/SAE, cfg80211 control and 10-mode offline AP supplicant fixtures pass with ASan and UBSan; 125 kernel objects and the signed macOS supplicant build cleanly. Not run on hardware."
-
-[[area.evidence]]
-kind = "host"
 reference = "scripts/build-gop-legacy-display-27.py"
 command = "./unixnu build kernel payload --os macos-27"
 revision = "88302a903d54f801372ffef89a461b3f5fce4b4b"
@@ -1232,13 +1225,6 @@ reference = "reports/macos-wifi-wake.md"
 revision = "c8f9e6b939c84aa6517aca8f740435fe3d98d846"
 command = "Existing driver lifecycle, cfg80211, supplicant, board scan, association and sleep checks"
 result = "Driver and board host checks passed with ASan/UBSan, including scan channels, sleep-aware ages, current scan-result timestamps and association events. The exported ABI check preserves all 24 functions. The complete macOS kernel built and prelinked successfully."
-
-[[area.evidence]]
-kind = "host"
-reference = "package/WifiScan.h"
-revision = "a101f6f7fa241a59f4c7c410e39cc451a24b39b9"
-command = "python3 -I scripts/check-wifi-scan-host.py; python3 -I scripts/check-wifi-association.py; python3 -I scripts/check-wifi-control.py; python3 scripts/build-wifi-userspace.py OUT macos27; PYTHONPATH=../UniXNU/scripts python3 scripts/build-ath12k-wifi.py drivers/Ath12kWifi OUT"
-result = "PASS: wifi scan host tests (54 checks); Ath12kWifi EC/SAE, cfg80211 control and 10-mode offline AP supplicant fixtures pass with ASan and UBSan; 125 kernel objects and the signed macOS supplicant build cleanly. Not run on hardware."
 
 [[area.evidence]]
 kind = "host"
@@ -1496,13 +1482,6 @@ revision = "c8f9e6b939c84aa6517aca8f740435fe3d98d846"
 command = "Existing driver lifecycle, cfg80211, supplicant, board scan, association and sleep checks"
 result = "Driver and board host checks passed with ASan/UBSan, including scan channels, sleep-aware ages, current scan-result timestamps and association events. The exported ABI check preserves all 24 functions. The complete macOS kernel built and prelinked successfully."
 
-[[area.evidence]]
-kind = "host"
-reference = "package/WifiScan.h"
-revision = "a101f6f7fa241a59f4c7c410e39cc451a24b39b9"
-command = "python3 -I scripts/check-wifi-scan-host.py; python3 -I scripts/check-wifi-association.py; python3 -I scripts/check-wifi-control.py; python3 scripts/build-wifi-userspace.py OUT macos27; PYTHONPATH=../UniXNU/scripts python3 scripts/build-ath12k-wifi.py drivers/Ath12kWifi OUT"
-result = "PASS: wifi scan host tests (54 checks); Ath12kWifi EC/SAE, cfg80211 control and 10-mode offline AP supplicant fixtures pass with ASan and UBSan; 125 kernel objects and the signed macOS supplicant build cleanly. Not run on hardware."
-
 [[area]]
 id = "diagnostics"
 status = "implemented"
@@ -1684,13 +1663,6 @@ result = "PASS: FairPlayDiagExport.h formatting and truncation bounds under ASan
 
 [[area.evidence]]
 kind = "host"
-reference = "package/WifiScan.h"
-revision = "a101f6f7fa241a59f4c7c410e39cc451a24b39b9"
-command = "python3 -I scripts/check-wifi-scan-host.py; python3 -I scripts/check-wifi-association.py; python3 -I scripts/check-wifi-control.py; python3 scripts/build-wifi-userspace.py OUT macos27; PYTHONPATH=../UniXNU/scripts python3 scripts/build-ath12k-wifi.py drivers/Ath12kWifi OUT"
-result = "PASS: wifi scan host tests (54 checks); Ath12kWifi EC/SAE, cfg80211 control and 10-mode offline AP supplicant fixtures pass with ASan and UBSan; 125 kernel objects and the signed macOS supplicant build cleanly. Not run on hardware."
-
-[[area.evidence]]
-kind = "host"
 reference = "scripts/check-lid-clamshell-host.py"
 command = "python3 scripts/check-lid-clamshell-host.py"
 revision = "d680bc8c149edb117be196a2c282ec2c12c03cd7"
@@ -1813,13 +1785,6 @@ reference = "reports/macos-wifi-wake.md"
 revision = "c8f9e6b939c84aa6517aca8f740435fe3d98d846"
 command = "Existing driver lifecycle, cfg80211, supplicant, board scan, association and sleep checks"
 result = "Driver and board host checks passed with ASan/UBSan, including scan channels, sleep-aware ages, current scan-result timestamps and association events. The exported ABI check preserves all 24 functions. The complete macOS kernel built and prelinked successfully."
-
-[[area.evidence]]
-kind = "host"
-reference = "package/WifiScan.h"
-revision = "a101f6f7fa241a59f4c7c410e39cc451a24b39b9"
-command = "python3 -I scripts/check-wifi-scan-host.py; python3 -I scripts/check-wifi-association.py; python3 -I scripts/check-wifi-control.py; python3 scripts/build-wifi-userspace.py OUT macos27; PYTHONPATH=../UniXNU/scripts python3 scripts/build-ath12k-wifi.py drivers/Ath12kWifi OUT"
-result = "PASS: wifi scan host tests (54 checks); Ath12kWifi EC/SAE, cfg80211 control and 10-mode offline AP supplicant fixtures pass with ASan and UBSan; 125 kernel objects and the signed macOS supplicant build cleanly. Not run on hardware."
 
 [[area]]
 id = "video"
