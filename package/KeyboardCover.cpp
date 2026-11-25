@@ -408,15 +408,18 @@ public:
             tpStarted = tpAttached && tpService->start(provider);
         }
         if (!tpStarted) {
+            // The keyboard (verified on hardware) does not depend on the trackpad: it starts without one.
             if (tpAttached) tpService->detach(provider);
             OSSafeReleaseNULL(trackpad);
-            return false;
+            IOLog("sheng keyboard: cover touchpad did not start, keyboard only\n");
         }
 #endif
         if (!IOHIDDevice::start(provider)) {
 #if NATIVE_COVER_POINTER
-            trackpad->terminate();
-            OSSafeReleaseNULL(trackpad);
+            if (trackpad) {
+                trackpad->terminate();
+                OSSafeReleaseNULL(trackpad);
+            }
 #endif
             return false;
         }

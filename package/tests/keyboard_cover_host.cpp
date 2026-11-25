@@ -94,19 +94,30 @@ int main() {
     }
     failCapacity = failGateAdd = failSuperStart = false;
 #if NATIVE_COVER_POINTER
-    // Inject step-by-step failures across both ShengKeyboardCover and child ShengTrackpadCover, including
-    // child trackpad start succeeding followed by parent ShengKeyboardCover::IOHIDDevice::start failing.
-    for (int idx = 0; idx < 2; ++idx) {
-        resetFailureCounters(); failCapacityAt = idx;
-        auto c = new ShengKeyboardCover; CHECK(!c->start(&provider)); c->release(); CHECK(liveObjects == baseline);
-        resetFailureCounters(); failGateAddAt = idx;
-        c = new ShengKeyboardCover; CHECK(!c->start(&provider)); c->release(); CHECK(liveObjects == baseline);
-        resetFailureCounters(); terminatedServices = 0; failSuperStartAt = idx;
-        c = new ShengKeyboardCover; CHECK(!c->start(&provider));
-        if (idx == 1) CHECK(terminatedServices == 1);   // child trackpad started first and was rolled back via terminate()
-        c->release(); CHECK(liveObjects == baseline);
-    }
+    // Inject step-by-step failures across both ShengKeyboardCover and ShengTrackpadCover. The keyboard's own buffer, gate
+    // and IOHIDDevice::start (call 0, 0 and 1) fail the start, rolling back a trackpad that started; a trackpad that cannot
+    // start (call 1, 1 and 0) leaves the keyboard typing without it.
+    const uint8_t typed[9] = {5, 2, 0, 4, 0, 0, 0, 0, 0};
+    auto keyboardOnly = [&](ShengKeyboardCover *c) {
+        CHECK(c->start(&provider) && c->trackpadDevice() == nullptr);
+        const size_t before = reports.size();
+        c->submit(typed, sizeof typed);
+        CHECK(reports.size() == before + 1 && reports.back() == std::vector<uint8_t>(typed, typed + 9) && reportSenders.back() == c);
+        c->stop(&provider); c->release(); CHECK(liveObjects == baseline);
+    };
+    resetFailureCounters(); failCapacityAt = 0;
+    auto c = new ShengKeyboardCover; CHECK(!c->start(&provider)); c->release(); CHECK(liveObjects == baseline);
+    resetFailureCounters(); failGateAddAt = 0;
+    c = new ShengKeyboardCover; CHECK(!c->start(&provider)); c->release(); CHECK(liveObjects == baseline);
+    resetFailureCounters(); terminatedServices = 0; failSuperStartAt = 1;
+    c = new ShengKeyboardCover; CHECK(!c->start(&provider));
+    CHECK(terminatedServices == 1);   // the trackpad started first and was rolled back through terminate()
+    c->release(); CHECK(liveObjects == baseline);
+    resetFailureCounters(); failCapacityAt = 1; keyboardOnly(new ShengKeyboardCover);
+    resetFailureCounters(); failGateAddAt = 1; keyboardOnly(new ShengKeyboardCover);
+    resetFailureCounters(); failSuperStartAt = 0; keyboardOnly(new ShengKeyboardCover);
     resetFailureCounters();
+    reports.clear(); reportSenders.clear(); descriptors.clear();
 #endif
     auto cover = new ShengKeyboardCover; CHECK(cover->start(&provider));
     unsigned allocated = allocations;
