@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // kern.unixnu_fairplay_diag (BootDiagExport.c): read-only summary of SoftwareAES registration,
-// selector usage counters, the last unsupported hardware key selector, and active vmm-hide boot-args.
+// selector usage counters (0x899, 0x89c, 0x8a4), the last unsupported hardware key selector and its key length, and active vmm-hide
+// boot-args.
 // Host-tested by scripts/check-fairplay-diag-export-host.py.
 #ifndef SHENG_FAIRPLAY_DIAG_EXPORT_H
 #define SHENG_FAIRPLAY_DIAG_EXPORT_H
@@ -48,9 +49,11 @@ static inline size_t sheng_fairplay_diag_text(
     uint32_t aes_registered,
     uint32_t vmm_hide_hits,
     uint32_t fairplay_uses,
+    uint32_t fairplay_89c_uses,
     uint32_t nonce_uses,
     uint32_t unsupported_uses,
     uint32_t last_unsupported_selector,
+    uint32_t last_unsupported_bits,
     const char *vmm_hide,
     char *out,
     size_t capacity)
@@ -70,12 +73,16 @@ static inline size_t sheng_fairplay_diag_text(
     sheng_fairplay_diag_putu(out, limit, &at, vmm_hide_hits);
     sheng_fairplay_diag_puts(out, limit, &at, " fairplay_0x899_uses=");
     sheng_fairplay_diag_putu(out, limit, &at, fairplay_uses);
+    sheng_fairplay_diag_puts(out, limit, &at, " fairplay_0x89c_uses=");
+    sheng_fairplay_diag_putu(out, limit, &at, fairplay_89c_uses);
     sheng_fairplay_diag_puts(out, limit, &at, " nonce_0x8a4_uses=");
     sheng_fairplay_diag_putu(out, limit, &at, nonce_uses);
     sheng_fairplay_diag_puts(out, limit, &at, " unsupported_uses=");
     sheng_fairplay_diag_putu(out, limit, &at, unsupported_uses);
     sheng_fairplay_diag_puts(out, limit, &at, " last_unsupported_selector=");
     sheng_fairplay_diag_putx(out, limit, &at, last_unsupported_selector);
+    sheng_fairplay_diag_puts(out, limit, &at, " last_unsupported_bits=");
+    sheng_fairplay_diag_putu(out, limit, &at, last_unsupported_bits);
     sheng_fairplay_diag_puts(out, limit, &at, " vmm_hide=");
     sheng_fairplay_diag_puts(out, limit, &at, (vmm_hide && vmm_hide[0]) ? vmm_hide : "none");
     out[at++] = '\n';

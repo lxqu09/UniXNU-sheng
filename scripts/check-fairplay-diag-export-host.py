@@ -28,7 +28,7 @@ static void check_bounded(const char *vmm_hide, size_t cap) {
     char *buf = (char *)malloc(cap);
     assert(buf != NULL);
     memset(buf, 0x5a, cap);
-    size_t n = sheng_fairplay_diag_text(1, 7, 2, 1, 3, 2209, vmm_hide, buf, cap);
+    size_t n = sheng_fairplay_diag_text(1, 7, 2, 4, 1, 3, 2209, 128, vmm_hide, buf, cap);
     if (cap < 2) {
         assert(n == 0);
         if (cap == 1) {
@@ -47,23 +47,23 @@ int main(void) {
     char out[SHENG_FAIRPLAY_DIAG_TEXT];
     memset(out, 0x7f, sizeof(out));
     size_t n = sheng_fairplay_diag_text(
-        1, 14, 3, 2, 0, 0,
+        1, 14, 3, 5, 2, 0, 0, 0,
         "adid,fairplayd,fairplaydeviceidentityd,akd",
         out, sizeof(out));
     const char *expected =
-        "aes_registered=1 vmm_hide_hits=14 fairplay_0x899_uses=3 "
-        "nonce_0x8a4_uses=2 unsupported_uses=0 last_unsupported_selector=0x0 "
+        "aes_registered=1 vmm_hide_hits=14 fairplay_0x899_uses=3 fairplay_0x89c_uses=5 "
+        "nonce_0x8a4_uses=2 unsupported_uses=0 last_unsupported_selector=0x0 last_unsupported_bits=0 "
         "vmm_hide=adid,fairplayd,fairplaydeviceidentityd,akd\n";
     assert(n == strlen(expected));
     assert(strcmp(out, expected) == 0);
 
     /* Empty and NULL vmm_hide fall back to "none"; 2209 formats as 0x8a1. */
-    n = sheng_fairplay_diag_text(1, 0, 0, 4, 1, 2209, "", out, sizeof(out));
+    n = sheng_fairplay_diag_text(1, 0, 0, 0, 4, 1, 2209, 256, "", out, sizeof(out));
     assert(n == strlen(out));
-    assert(strstr(out, "last_unsupported_selector=0x8a1 ") != NULL);
+    assert(strstr(out, "last_unsupported_selector=0x8a1 last_unsupported_bits=256 ") != NULL);
     assert(strstr(out, "vmm_hide=none\n") != NULL);
 
-    n = sheng_fairplay_diag_text(0, 0, 0, 0, 0, 0, NULL, out, sizeof(out));
+    n = sheng_fairplay_diag_text(0, 0, 0, 0, 0, 0, 0, 0, NULL, out, sizeof(out));
     assert(n == strlen(out));
     assert(strstr(out, "aes_registered=0 ") == out);
     assert(strstr(out, "vmm_hide=none\n") != NULL);
@@ -82,7 +82,7 @@ int main(void) {
     check_bounded(long480, 64);
     check_bounded(long480, 2);
     check_bounded(long480, 1);
-    assert(sheng_fairplay_diag_text(1, 1, 1, 1, 0, 0, "akd", NULL, 64) == 0);
+    assert(sheng_fairplay_diag_text(1, 1, 1, 1, 1, 0, 0, 0, "akd", NULL, 64) == 0);
     return 0;
 }
 ''')
