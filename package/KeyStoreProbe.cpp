@@ -8,7 +8,9 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
+#include "AksDiagExport.h"
 extern kmod_info_t g_kernel_kmod_info;
+extern "C" int proc_selfpid(void) __attribute__((weak_import));
 extern "C" void native_keyevents_static_init(void) __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
 extern "C" IOService *native_keyevents_allocate(void);
 extern "C" {
@@ -16,14 +18,19 @@ volatile uint32_t native_keyevents_stage, native_keyevents_refused_opens;
 volatile int native_keyevents_status = -1;
 volatile uint64_t native_keyevents_service;
 void native_keyevents_open_refused(void) {
-    native_keyevents_refused_opens = native_keyevents_refused_opens + 1;
+    __atomic_add_fetch(&native_keyevents_refused_opens, 1u, __ATOMIC_RELAXED);
 }
 // aks=1: the owned AppleKeyStore answers the state queries (no passcode, nothing locked); counters feed the diagnostic
-// page's extension rows (slots 0-1): opens/calls, then selector:count per selector seen ('e' = the last answer was an error).
+// page's extension rows (slots 0-1) and kern.unixnu_aks_diag (AksDiagExport.h).
 extern char boot_progress_ext[8][48];
 volatile uint32_t native_aks_opens, native_aks_calls;
-static volatile uint32_t aks_count[96];
-static volatile int32_t aks_rc[96];
+volatile uint32_t native_aks_user_calls, native_aks_overflow_calls, native_aks_last_overflow_sel;
+volatile uint32_t native_aks_sel_count[SHENG_AKS_DIAG_SELECTORS];
+volatile int32_t native_aks_sel_rc[SHENG_AKS_DIAG_SELECTORS];
+volatile uint32_t native_aks_user_sel_count[SHENG_AKS_DIAG_SELECTORS];
+volatile int32_t native_aks_user_sel_rc[SHENG_AKS_DIAG_SELECTORS];
+volatile uint32_t native_aks_ring_seq;
+struct sheng_aks_ring_entry native_aks_ring[SHENG_AKS_DIAG_RING];
 bool native_aks_state_enabled(void) {
     static int cached = -1;
     if (cached < 0) {
@@ -42,21 +49,42 @@ uint32_t native_aks_lock_state(void) {
     }
     return (uint32_t)cached;
 }
+// On macOS, per-user bag handles (< -3) report kIOReturnNotFound by default so LocalAuthentication verifies the login
+// password via PAM/OpenDirectory; aks-user-notfound=0 disables this on macOS (and =1 enables it elsewhere).
+int native_aks_per_user_not_found(void) {
+    static int cached = -2;
+    if (cached == -2) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        int mode = 1;
+#else
+        int mode = 0;
+#endif
+        unsigned value = 0;
+        if (PE_parse_boot_argn("aks-user-notfound", &value, sizeof(value)))
+            mode = (value != 0) ? 1 : 0;
+        cached = mode;
+    }
+    return cached;
+}
 static void aks_publish(void) {
     // Slot 0: counters; slot 1: selector:count tokens ('e' = the last answer was an error). Slots 2-3 belong to the Data store.
     char row[48];
     unsigned used = 0;
     row[0] = 0;
-    for (unsigned sel = 0; sel < 96; ++sel) {
-        if (!aks_count[sel]) continue;
-        char token[16];
-        int n = snprintf(token, sizeof token, "%u:%u%s ", sel, aks_count[sel], aks_rc[sel] ? "e" : "");
+    for (unsigned sel = 0; sel < SHENG_AKS_DIAG_SELECTORS; ++sel) {
+        uint32_t count = __atomic_load_n(&native_aks_sel_count[sel], __ATOMIC_RELAXED);
+        if (!count) continue;
+        int32_t last_rc = __atomic_load_n(&native_aks_sel_rc[sel], __ATOMIC_RELAXED);
+        char token[20];
+        int n = snprintf(token, sizeof token, "%u:%u%s ", sel, count, last_rc ? "e" : "");
         if (n <= 0 || used + (unsigned)n > 46) break;
         memcpy(row + used, token, (size_t)n + 1);
         used += (unsigned)n;
     }
     char head[48];
-    snprintf(head, sizeof head, "AKS opens=%u calls=%u", native_aks_opens, native_aks_calls);
+    snprintf(head, sizeof head, "AKS opens=%u calls=%u",
+             __atomic_load_n(&native_aks_opens, __ATOMIC_RELAXED),
+             __atomic_load_n(&native_aks_calls, __ATOMIC_RELAXED));
     for (unsigned i = 0; i < 47; ++i) boot_progress_ext[0][i] = head[i] ? head[i] : ' ';
     boot_progress_ext[0][47] = 0;
     unsigned i = 0;
@@ -79,13 +107,45 @@ size_t native_aks_device_id(uint8_t *out, size_t capacity) {
     return n;
 }
 void native_aks_opened(void) {
-    native_aks_opens = native_aks_opens + 1;
+    __atomic_add_fetch(&native_aks_opens, 1u, __ATOMIC_RELAXED);
     aks_publish();
 }
 void native_aks_call(uint32_t selector, int32_t result) {
-    native_aks_calls = native_aks_calls + 1;
-    if (selector < 96) { aks_count[selector] = aks_count[selector] + 1; aks_rc[selector] = result; }
+    __atomic_add_fetch(&native_aks_calls, 1u, __ATOMIC_RELAXED);
+    if (selector < SHENG_AKS_DIAG_SELECTORS) {
+        __atomic_add_fetch(&native_aks_sel_count[selector], 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&native_aks_sel_rc[selector], result, __ATOMIC_RELAXED);
+    } else {
+        __atomic_add_fetch(&native_aks_overflow_calls, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&native_aks_last_overflow_sel, selector, __ATOMIC_RELAXED);
+    }
     aks_publish();
+}
+void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
+    int32_t bag = 0;
+    if (scalar_in_count >= 1) {
+        uint32_t low = static_cast<uint32_t>(scalar_in0);
+        memcpy(&bag, &low, sizeof bag);
+        if (bag < -3) {
+            __atomic_add_fetch(&native_aks_user_calls, 1u, __ATOMIC_RELAXED);
+            if (selector < SHENG_AKS_DIAG_SELECTORS) {
+                __atomic_add_fetch(&native_aks_user_sel_count[selector], 1u, __ATOMIC_RELAXED);
+                __atomic_store_n(&native_aks_user_sel_rc[selector], result, __ATOMIC_RELAXED);
+            }
+        }
+    }
+    // Keep high-frequency key wrap/unwrap traffic (10, 11) out of the 32-slot recent ring so state/auth calls stay visible.
+    if (selector != 10u && selector != 11u) {
+        const uint32_t seq = __atomic_add_fetch(&native_aks_ring_seq, 1u, __ATOMIC_RELAXED);
+        struct sheng_aks_ring_entry *slot = &native_aks_ring[(seq - 1u) & (SHENG_AKS_DIAG_RING - 1u)];
+        __atomic_store_n(&slot->seq, 0u, __ATOMIC_RELAXED);
+        slot->pid = &proc_selfpid ? proc_selfpid() : 0;
+        slot->selector = selector;
+        slot->in_count = scalar_in_count;
+        slot->in0_i32 = scalar_in_count ? bag : 0;
+        slot->rc = result;
+        __atomic_store_n(&slot->seq, seq, __ATOMIC_RELEASE);
+    }
 }
 static void native_keyevents_probe(void) {
     unsigned enabled = 0, original = 0;

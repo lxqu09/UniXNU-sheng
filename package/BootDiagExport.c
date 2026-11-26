@@ -145,6 +145,69 @@ static int unixnu_fairplay_diag SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_fairplay_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_fairplay_diag, "A",
             "SoftwareAES selector, question and malformed-request counters and vmm-hide telemetry");
 
+// Read-only telemetry for AppleKeyStoreState selectors, per-user bag handles (< -3) and recent non-wrap calls.
+// Read with `sysctl -n kern.unixnu_aks_diag`.
+#include "AksDiagExport.h"
+extern _Bool native_aks_state_enabled(void) __attribute__((weak_import));
+extern uint32_t native_aks_lock_state(void) __attribute__((weak_import));
+extern int native_aks_per_user_not_found(void) __attribute__((weak_import));
+extern volatile uint32_t native_keyevents_stage __attribute__((weak_import));
+extern volatile uint32_t native_keyevents_refused_opens __attribute__((weak_import));
+extern volatile uint32_t native_aks_opens __attribute__((weak_import));
+extern volatile uint32_t native_aks_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_user_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_overflow_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_last_overflow_sel __attribute__((weak_import));
+extern volatile uint32_t native_aks_sel_count[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile int32_t native_aks_sel_rc[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile uint32_t native_aks_user_sel_count[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile int32_t native_aks_user_sel_rc[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile uint32_t native_aks_ring_seq __attribute__((weak_import));
+extern struct sheng_aks_ring_entry native_aks_ring[SHENG_AKS_DIAG_RING] __attribute__((weak_import));
+static int unixnu_aks_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  struct sheng_aks_diag *diag = IOMallocData(sizeof *diag);
+  char *text = IOMallocData(SHENG_AKS_DIAG_TEXT);
+  int error = ENOMEM;
+  if (diag && text) {
+    memset(diag, 0, sizeof *diag);
+    diag->enabled = &native_aks_state_enabled ? (uint32_t)native_aks_state_enabled() : 0u;
+    diag->stage = SHENG_FAIRPLAY_LOAD(native_keyevents_stage);
+    diag->lock_state = &native_aks_lock_state ? native_aks_lock_state() : 0u;
+    diag->per_user_not_found = &native_aks_per_user_not_found ? (uint32_t)(native_aks_per_user_not_found() > 0) : 0u;
+    diag->opens = SHENG_FAIRPLAY_LOAD(native_aks_opens);
+    diag->refused_opens = SHENG_FAIRPLAY_LOAD(native_keyevents_refused_opens);
+    diag->calls = SHENG_FAIRPLAY_LOAD(native_aks_calls);
+    diag->user_calls = SHENG_FAIRPLAY_LOAD(native_aks_user_calls);
+    diag->overflow_calls = SHENG_FAIRPLAY_LOAD(native_aks_overflow_calls);
+    diag->last_overflow_sel = SHENG_FAIRPLAY_LOAD(native_aks_last_overflow_sel);
+    for (unsigned s = 0; s < SHENG_AKS_DIAG_SELECTORS; ++s) {
+      if (&native_aks_sel_count) diag->count[s] = __atomic_load_n(&native_aks_sel_count[s], __ATOMIC_RELAXED);
+      if (&native_aks_sel_rc) diag->last_rc[s] = __atomic_load_n(&native_aks_sel_rc[s], __ATOMIC_RELAXED);
+      if (&native_aks_user_sel_count) diag->user_count[s] = __atomic_load_n(&native_aks_user_sel_count[s], __ATOMIC_RELAXED);
+      if (&native_aks_user_sel_rc) diag->last_user_rc[s] = __atomic_load_n(&native_aks_user_sel_rc[s], __ATOMIC_RELAXED);
+    }
+    if (&native_aks_ring_seq && &native_aks_ring) {
+      diag->ring_seq = __atomic_load_n(&native_aks_ring_seq, __ATOMIC_ACQUIRE);
+      for (unsigned i = 0; i < SHENG_AKS_DIAG_RING; ++i) {
+        const uint32_t seq = __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_ACQUIRE);
+        struct sheng_aks_ring_entry copy = native_aks_ring[i];
+        if (seq && __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_RELAXED) == seq) {
+          copy.seq = seq;
+          diag->ring[i] = copy;
+        }
+      }
+    }
+    const size_t length = sheng_aks_diag_text(diag, text, SHENG_AKS_DIAG_TEXT);
+    error = SYSCTL_OUT(req, text, length);
+  }
+  if (diag) IOFreeData(diag, sizeof *diag);
+  if (text) IOFreeData(text, SHENG_AKS_DIAG_TEXT);
+  return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_aks_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_aks_diag, "A",
+            "AppleKeyStoreState selector, per-user handle and recent-call telemetry");
+
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 /* Opt-in capture of the cache loader's own error log. Runs on the log writer,
  * reads one fixed file and stops after two minutes; ordinary boots do no I/O. */
