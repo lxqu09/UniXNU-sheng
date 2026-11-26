@@ -208,6 +208,44 @@ static int unixnu_aks_diag SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_aks_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_aks_diag, "A",
             "AppleKeyStoreState selector, per-user handle and recent-call telemetry");
 
+// Device-tree properties asked for by name and not found (the XNU patch iokit-dt-property-miss-report.patch records the
+// last 64). Read with `sysctl -n kern.unixnu_dt_miss`; empty when the kernel lacks the patch.
+#include "DtMissExport.h"
+extern struct sheng_dt_miss unixnu_dt_misses[SHENG_DT_MISS_RING] __attribute__((weak_import));
+extern uint32_t unixnu_dt_miss_seq __attribute__((weak_import));
+extern uint64_t mach_absolute_time(void);
+static int unixnu_dt_miss SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  struct sheng_dt_miss_diag *diag = IOMallocData(sizeof *diag);
+  char *text = IOMallocData(SHENG_DT_MISS_TEXT);
+  int error = ENOMEM;
+  if (diag && text) {
+    memset(diag, 0, sizeof *diag);
+    diag->now = mach_absolute_time();
+    if (&unixnu_dt_miss_seq && &unixnu_dt_misses) {
+      diag->seq = __atomic_load_n(&unixnu_dt_miss_seq, __ATOMIC_ACQUIRE);
+      for (unsigned i = 0; i < SHENG_DT_MISS_RING; ++i) {
+        // A slot is copied only when its seq is the same before and after the copy (the writer sets 0 first).
+        const uint32_t seq = __atomic_load_n(&unixnu_dt_misses[i].seq, __ATOMIC_ACQUIRE);
+        struct sheng_dt_miss copy;
+        memcpy(&copy, (const void *)&unixnu_dt_misses[i], sizeof copy);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (seq && __atomic_load_n(&unixnu_dt_misses[i].seq, __ATOMIC_RELAXED) == seq) {
+          copy.seq = seq;
+          diag->ring[i] = copy;
+        }
+      }
+    }
+    const size_t length = sheng_dt_miss_text(diag, text, SHENG_DT_MISS_TEXT);
+    error = SYSCTL_OUT(req, text, length);
+  }
+  if (diag) IOFreeData(diag, sizeof *diag);
+  if (text) IOFreeData(text, SHENG_DT_MISS_TEXT);
+  return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dt_miss, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dt_miss, "A",
+            "Device-tree properties asked for by name and not found");
+
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 /* Opt-in capture of the cache loader's own error log. Runs on the log writer,
  * reads one fixed file and stops after two minutes; ordinary boots do no I/O. */
