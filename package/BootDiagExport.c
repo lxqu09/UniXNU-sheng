@@ -113,26 +113,37 @@ extern volatile uint32_t native_aes_last_unsupported_bits __attribute__((weak_im
 extern volatile uint32_t native_aes_nonce_key_uses __attribute__((weak_import));
 extern volatile uint32_t native_aes_unsupported_key __attribute__((weak_import));
 extern volatile uint32_t native_aes_last_unsupported_selector __attribute__((weak_import));
+extern volatile uint32_t native_aes_key_queries __attribute__((weak_import));
+extern volatile uint32_t native_aes_refused_queries __attribute__((weak_import));
+extern volatile uint32_t native_aes_last_refused_query __attribute__((weak_import));
+extern volatile uint32_t native_aes_bad_requests __attribute__((weak_import));
 extern volatile uint32_t native_vmm_hide_hits __attribute__((weak_import));
+#define SHENG_FAIRPLAY_LOAD(symbol) (&(symbol) ? __atomic_load_n(&(symbol), __ATOMIC_RELAXED) : 0)
 static int unixnu_fairplay_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   char hide[256];
   char text[SHENG_FAIRPLAY_DIAG_TEXT];
   if (!PE_parse_boot_argn("vmm-hide", hide, sizeof hide)) hide[0] = 0;
   hide[sizeof hide - 1] = 0;
-  const uint32_t reg = &native_aes_registered ? __atomic_load_n(&native_aes_registered, __ATOMIC_RELAXED) : 0;
-  const uint32_t hits = &native_vmm_hide_hits ? __atomic_load_n(&native_vmm_hide_hits, __ATOMIC_RELAXED) : 0;
-  const uint32_t fp = &native_aes_fairplay_key_uses ? __atomic_load_n(&native_aes_fairplay_key_uses, __ATOMIC_RELAXED) : 0;
-  const uint32_t fp89c = &native_aes_fairplay_89c_uses ? __atomic_load_n(&native_aes_fairplay_89c_uses, __ATOMIC_RELAXED) : 0;
-  const uint32_t nonce = &native_aes_nonce_key_uses ? __atomic_load_n(&native_aes_nonce_key_uses, __ATOMIC_RELAXED) : 0;
-  const uint32_t unsup = &native_aes_unsupported_key ? __atomic_load_n(&native_aes_unsupported_key, __ATOMIC_RELAXED) : 0;
-  const uint32_t last_sel = &native_aes_last_unsupported_selector ? __atomic_load_n(&native_aes_last_unsupported_selector, __ATOMIC_RELAXED) : 0;
-  const uint32_t last_bits = &native_aes_last_unsupported_bits ? __atomic_load_n(&native_aes_last_unsupported_bits, __ATOMIC_RELAXED) : 0;
-  const size_t length = sheng_fairplay_diag_text(reg, hits, fp, fp89c, nonce, unsup, last_sel, last_bits, hide, text, sizeof text);
+  const struct sheng_fairplay_diag diag = {
+      .aes_registered = SHENG_FAIRPLAY_LOAD(native_aes_registered),
+      .vmm_hide_hits = SHENG_FAIRPLAY_LOAD(native_vmm_hide_hits),
+      .fairplay_uses = SHENG_FAIRPLAY_LOAD(native_aes_fairplay_key_uses),
+      .fairplay_89c_uses = SHENG_FAIRPLAY_LOAD(native_aes_fairplay_89c_uses),
+      .nonce_uses = SHENG_FAIRPLAY_LOAD(native_aes_nonce_key_uses),
+      .unsupported_uses = SHENG_FAIRPLAY_LOAD(native_aes_unsupported_key),
+      .last_unsupported_selector = SHENG_FAIRPLAY_LOAD(native_aes_last_unsupported_selector),
+      .last_unsupported_bits = SHENG_FAIRPLAY_LOAD(native_aes_last_unsupported_bits),
+      .key_queries = SHENG_FAIRPLAY_LOAD(native_aes_key_queries),
+      .refused_queries = SHENG_FAIRPLAY_LOAD(native_aes_refused_queries),
+      .last_refused_query = SHENG_FAIRPLAY_LOAD(native_aes_last_refused_query),
+      .bad_requests = SHENG_FAIRPLAY_LOAD(native_aes_bad_requests),
+  };
+  const size_t length = sheng_fairplay_diag_text(&diag, hide, text, sizeof text);
   return SYSCTL_OUT(req, text, length);
 }
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_fairplay_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_fairplay_diag, "A",
-            "SoftwareAES selector counters and vmm-hide telemetry");
+            "SoftwareAES selector, question and malformed-request counters and vmm-hide telemetry");
 
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 /* Opt-in capture of the cache loader's own error log. Runs on the log writer,
