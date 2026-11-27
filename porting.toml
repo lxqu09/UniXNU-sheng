@@ -1764,8 +1764,8 @@ result = "PASS: AksDiagExport.h formatting/truncation bounds under ASan and UBSa
 kind = "host"
 reference = "scripts/check-boot-watchdog-policy.py"
 command = "python3 -I scripts/check-boot-watchdog-policy.py && python3 -I scripts/check-aks-diag-export-host.py && python3 -I scripts/check-log-formats.py"
-revision = "740b587ec931d9502c9eb0789fbd8cc53e9e9657"
-result = "PASS: macOS default disabled jobs (cameracaptured, ReportMemoryException) survive command-line disable-jobs overrides while honoring enable-jobs, corebrightnessd and Music join built-in vmm-hide, and AksDiagExport/KeyStoreProbe ring barriers and UINT32_MAX span bounds pass under ASan and UBSan. Not run on hardware."
+revision = "6b0d9499eb8963e3e142089875aaeec3d1ba2b2b"
+result = "PASS: macOS default disabled jobs (cameracaptured, ReportMemoryException) survive command-line disable-jobs overrides while honoring enable-jobs, policy[6144] bounds full lite=2 plus maximum legal job lists with verified XML tail, corebrightnessd and Music join built-in vmm-hide, and AksDiagExport/KeyStoreProbe atomic ring loads/stores and UINT32_MAX span bounds pass under ASan and UBSan. Not run on hardware."
 [[area]]
 id = "arm64e-os"
 status = "planned"
@@ -1881,7 +1881,7 @@ result = "On Apple M1 Pro, hardware decoding returns all 120 8-bit frames and al
 [[area.evidence]]
 kind = "host"
 reference = "scripts/check-vt-surface-cache-host.py"
-revision = "59f4002a75357bc6bcf04d1d98f094730b0f7706"
+revision = "6b0d9499eb8963e3e142089875aaeec3d1ba2b2b"
 command = "python3 scripts/check-vt-surface-cache-host.py && sh drivers/QcomIris/tools/check.sh"
-result = "PASS: VtHost IOSurface LRU eviction releases retired surfaces via selector 1 while protecting active DMA capture slots, isolates cross-process holder lookup to kIOReturnNotPermitted, and returns Dfub on failed Dbuf surface lookups under ASan and UBSan; all QcomIris host checks pass. Not run on hardware."
+result = "PASS: VtHost IOSurface LRU eviction releases retired surfaces via selector 1 while protecting active DMA capture slots, closes idle decoder surface clients on closeDevice, releases rejected lookup surfaces, isolates cross-process holder lookup to kIOReturnNotPermitted, and returns Dfub on failed or late Dbuf surface replies under ASan and UBSan; all QcomIris host checks pass. Not run on hardware."
 
