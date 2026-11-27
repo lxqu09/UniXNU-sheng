@@ -1763,9 +1763,9 @@ result = "PASS: AksDiagExport.h formatting/truncation bounds under ASan and UBSa
 [[area.evidence]]
 kind = "host"
 reference = "scripts/check-boot-watchdog-policy.py"
-command = "python3 -I scripts/check-boot-watchdog-policy.py && python3 -I scripts/check-aks-diag-export-host.py && python3 -I scripts/check-log-formats.py"
-revision = "6b0d9499eb8963e3e142089875aaeec3d1ba2b2b"
-result = "PASS: macOS default disabled jobs (cameracaptured, ReportMemoryException) survive command-line disable-jobs overrides while honoring enable-jobs, policy[6144] bounds full lite=2 plus maximum legal job lists with verified XML tail, corebrightnessd and Music join built-in vmm-hide, and AksDiagExport/KeyStoreProbe atomic ring loads/stores and UINT32_MAX span bounds pass under ASan and UBSan. Not run on hardware."
+command = "python3 -I scripts/check-boot-watchdog-policy.py && python3 -I scripts/check-fairplay-diag-export-host.py && python3 -I scripts/check-aks-diag-export-host.py && python3 -I scripts/check-log-formats.py"
+revision = "658ca9c2ac432653ce0ab1cb1ebe694c0dc2dccf"
+result = "PASS: macOS default disabled jobs (cameracaptured, ReportMemoryException) survive command-line disable-jobs overrides while honoring enable-jobs, policy[6144] bounds full lite=2 plus maximum legal job lists with verified XML tail, corebrightnessd joins built-in vmm-hide, and AksDiagExport/KeyStoreProbe atomic ring loads/stores and UINT32_MAX span bounds pass under ASan and UBSan. Not run on hardware."
 [[area]]
 id = "arm64e-os"
 status = "planned"
