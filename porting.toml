@@ -1500,7 +1500,7 @@ result = "Driver and board host checks passed with ASan/UBSan, including scan ch
 id = "diagnostics"
 status = "implemented"
 components = []
-paths = ["scripts/decode-*", "scripts/check-*", "scripts/probe-*", "scripts/audit-*", "scripts/read-*", "scripts/sheng-latency-report.py", "scripts/sheng-springboard-profile.py", "scripts/prepare-*", "scripts/data/**", "scripts/build-boot-progress.py", "scripts/patch-xnu-entry-probe.py", "scripts/xnu-panic-screen.c", "package/tests/**", "package/*Tests*", "package/*Diag*", "package/*Diagnostic*", "package/*Probe*", "package/Boot*", "package/linux-log/**", "unixnu.lock", "scripts/build-linux-charge.py", "scripts/prepare-linux-charge-reader.py"]
+paths = ["scripts/decode-*", "scripts/check-*", "scripts/probe-*", "scripts/audit-*", "scripts/read-*", "scripts/sheng-latency-report.py", "scripts/sheng-springboard-profile.py", "scripts/prepare-*", "scripts/data/**", "scripts/build-boot-progress.py", "scripts/patch-xnu-entry-probe.py", "scripts/xnu-panic-screen.c", "package/tests/**", "package/*Tests*", "package/*Diag*", "package/*Export.h", "package/FairPlayIdentity.*", "package/*Diagnostic*", "package/*Probe*", "package/Boot*", "package/linux-log/**", "unixnu.lock", "scripts/build-linux-charge.py", "scripts/prepare-linux-charge-reader.py"]
 inputs = ["Serial or framebuffer diagnostics, panic region, boot checkpoints and a recovery path."]
 configuration = ["boot-progress=2 enables checkpoints; source and image revisions accompany every log.", "On the iPadOS 27 native source path, log=1 plus boot-ui-trace=1 starts a separate process-capture worker. boot-ui-focus3=chronod adds the display-query client to backboardd and SpringBoard on iOS, and WindowServer and Finder on macOS. Arm64e return-address PAC is stripped for diagnostic stacks."]
 procedure = ["Run the existing check for the changed area and keep its command, output and input revision.", "Record the last completed checkpoint and the first failing operation; link the captured output."]
@@ -1759,6 +1759,13 @@ reference = "scripts/check-aks-diag-export-host.py"
 command = "python3 -I scripts/check-aks-diag-export-host.py && python3 -I scripts/check-log-formats.py"
 revision = "6f88e75c6f4ae33b6c0407380ace8bc07384fe66"
 result = "PASS: AksDiagExport.h formatting/truncation bounds under ASan and UBSan, KeyStoreProbe per-user telemetry/32-slot ring/aks-user-notfound boot-arg policy on macOS and iPadOS, and board.toml aks-sls invariants; PASS log formats: 68 IOLog calls. Not run on hardware."
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-boot-watchdog-policy.py"
+command = "python3 -I scripts/check-boot-watchdog-policy.py && python3 -I scripts/check-aks-diag-export-host.py && python3 -I scripts/check-log-formats.py"
+revision = "740b587ec931d9502c9eb0789fbd8cc53e9e9657"
+result = "PASS: macOS default disabled jobs (cameracaptured, ReportMemoryException) survive command-line disable-jobs overrides while honoring enable-jobs, corebrightnessd and Music join built-in vmm-hide, and AksDiagExport/KeyStoreProbe ring barriers and UINT32_MAX span bounds pass under ASan and UBSan. Not run on hardware."
 [[area]]
 id = "arm64e-os"
 status = "planned"
@@ -1839,7 +1846,7 @@ result = "Driver and board host checks passed with ASan/UBSan, including scan ch
 id = "video"
 status = "implemented"
 components = ["QcomIris"]
-paths = ["drivers/QcomIris/**", "package/VideoProbe.cpp", "package/VideoToolboxProbe.cpp", "package/tests/video_platform.c", "scripts/build-qcom-iris.py", "scripts/check-video-platform.py", "scripts/stage-video-firmware.py", "scripts/compare-video-probe.py"]
+paths = ["drivers/QcomIris/**", "package/VideoProbe.cpp", "package/VideoToolboxProbe.cpp", "package/tests/video_platform.c", "scripts/build-qcom-iris.py", "scripts/check-video-platform.py", "scripts/check-vt-*-host.py", "scripts/stage-video-firmware.py", "scripts/compare-video-probe.py"]
 inputs = ["VPU firmware qcom/sm8550/sheng/vpu30_4v.mbn of proprietary-files.txt.", "Linux iris sources at the revision drivers/QcomIris/tools/source-lock.json pins, for the buffer calculator and the HFI definitions; the 10-bit output and reference picture sizes follow the current mainline iris driver.", "The VideoToolbox paravirtualization host and transport of the UniXNU board family (BSD-2-Clause-Patent), adapted to this board's decoder device."]
 configuration = ["The VPU is iris at 0xaa00000 with its own SMMU domain; the SoC kit supplies the video clock controller and the apps SMMU domain.", "VideoToolbox finds AppleVideoToolboxParavirtualizationDriver and sends its decoder sessions to the kernel host (drivers/QcomIris/kernel/VtHost.cpp), which decodes on the iris decoder device (IrisMedia.cpp), a stateful V4L2-shaped interface over the iris session.", "8-bit streams decode to NV12 and 10-bit streams to P010, into the player's pixel buffers where their layout fits and into the host's own buffers otherwise."]
 procedure = ["Run sh drivers/QcomIris/tools/check.sh (the iris core, session, SMMU and decoder device host tests) and python3 scripts/check-video-platform.py.", "Build the image, boot with log-video=1 and play H.264 and HEVC clips; read [video], [video vt] and [video media]."]
@@ -1870,3 +1877,11 @@ reference = "https://github.com/UniXNU/UniXNU-sheng/commit/9a2ef561f225a440695f4
 revision = "9a2ef561f225a440695f4304f608b62f90f208a3"
 command = "video-probe video-probe.mp4 --require-hardware; video-probe video-probe-10bit.mp4 --require-hardware; python3 scripts/compare-video-probe.py FIXTURE VIDEO_LOG --sample INDEX"
 result = "On Apple M1 Pro, hardware decoding returns all 120 8-bit frames and all 12 3840x2160 10-bit frames without drops. Explicit NV12 and P010 outputs match FFmpeg at all 1880 and 1920 sampled components respectively."
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-vt-surface-cache-host.py"
+revision = "59f4002a75357bc6bcf04d1d98f094730b0f7706"
+command = "python3 scripts/check-vt-surface-cache-host.py && sh drivers/QcomIris/tools/check.sh"
+result = "PASS: VtHost IOSurface LRU eviction releases retired surfaces via selector 1 while protecting active DMA capture slots, isolates cross-process holder lookup to kIOReturnNotPermitted, and returns Dfub on failed Dbuf surface lookups under ASan and UBSan; all QcomIris host checks pass. Not run on hardware."
+
