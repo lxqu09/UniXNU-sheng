@@ -11,19 +11,25 @@ enum {
     SHENG_FP_SERIAL_BYTES = 32,     // a Mac's serial-number: the characters, zero padded to 32 bytes
     SHENG_FP_SERIAL_CHARS = 10,
     SHENG_FP_DEVICE_ID_BYTES = 16,  // a Mac's /chosen unique-device-id
+    SHENG_FP_PRODUCT_ID_BYTES = 20, // /product product-id: FairPlayIOKit::GetProductID requires exactly 20 bytes
 };
 
-enum sheng_fp_answer { SHENG_FP_NONE = 0, SHENG_FP_SERIAL = 1, SHENG_FP_DEVICE_ID = 2 };
+enum sheng_fp_answer { SHENG_FP_NONE = 0, SHENG_FP_SERIAL = 1, SHENG_FP_DEVICE_ID = 2, SHENG_FP_PRODUCT_ID = 3 };
 
 static const char sheng_fp_bundle[] = "com.apple.driver.FairPlayIOKit";
 static const char sheng_fp_serial_label[] = "UniXNU FairPlay serial-number";
 static const char sheng_fp_device_id_label[] = "UniXNU FairPlay unique-device-id";
+// K114cAP's product id (DeviceTree.k114cap), the product the macOS profile names (Mac17,11). It is a model constant, not a
+// device identity. Only FairPlay gets it: with it in the device tree, MobileGestalt knows the XDR display and Photos turns on
+// full HDR, which this Metal cannot show (CAMetalLayerInvalid, cd42).
+static const uint8_t sheng_fp_product_id[SHENG_FP_PRODUCT_ID_BYTES] = {
+    0xd7, 0xd8, 0xc5, 0x29, 0xda, 0x92, 0xe0, 0x37, 0xb5, 0xc4, 0xef, 0x4d, 0x7b, 0x51, 0x76, 0x5b, 0x65, 0x7f, 0x1d, 0xe5};
 // 0-9 and A-Z without I and O.
 static const char sheng_fp_serial_alphabet[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 static inline int sheng_fp_key_wanted(const char *key)
 {
-    return key && (!strcmp(key, "serial-number") || !strcmp(key, "unique-device-id"));
+    return key && (!strcmp(key, "serial-number") || !strcmp(key, "unique-device-id") || !strcmp(key, "product-id"));
 }
 
 // The answer for a lookup of KEY on an entry (the device-tree root or not) by a caller in the kext BUNDLE (a name buffer of
@@ -47,6 +53,9 @@ static inline enum sheng_fp_answer sheng_fp_answer_for(const char *key, int entr
     }
     if (!strcmp(key, "unique-device-id")) {
         return SHENG_FP_DEVICE_ID;
+    }
+    if (!strcmp(key, "product-id")) {
+        return SHENG_FP_PRODUCT_ID;
     }
     return SHENG_FP_NONE;
 }

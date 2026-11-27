@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
     /* Only the two keys are wanted. */
     assert(sheng_fp_key_wanted("serial-number"));
     assert(sheng_fp_key_wanted("unique-device-id"));
+    assert(sheng_fp_key_wanted("product-id"));
     assert(!sheng_fp_key_wanted("mlb-serial-number"));
     assert(!sheng_fp_key_wanted("serial-number "));
     assert(!sheng_fp_key_wanted("IOPlatformSerialNumber"));
@@ -36,7 +37,14 @@ int main(int argc, char **argv) {
     assert(sheng_fp_answer_for("serial-number", 0, name, sizeof name) == SHENG_FP_NONE);
     assert(sheng_fp_answer_for("unique-device-id", 0, name, sizeof name) == SHENG_FP_DEVICE_ID);
     assert(sheng_fp_answer_for("unique-device-id", 1, name, sizeof name) == SHENG_FP_DEVICE_ID);
-    assert(sheng_fp_answer_for("product-id", 1, name, sizeof name) == SHENG_FP_NONE);
+    assert(sheng_fp_answer_for("product-id", 0, name, sizeof name) == SHENG_FP_PRODUCT_ID);
+    assert(sheng_fp_answer_for("product-id", 1, name, sizeof name) == SHENG_FP_PRODUCT_ID);
+    assert(sheng_fp_answer_for("product-name", 0, name, sizeof name) == SHENG_FP_NONE);
+    /* K114cAP's 20-byte product id, which FairPlayIOKit::GetProductID requires (cd43: FairPlay's only miss). */
+    static const uint8_t k114c[SHENG_FP_PRODUCT_ID_BYTES] = {0xd7, 0xd8, 0xc5, 0x29, 0xda, 0x92, 0xe0, 0x37, 0xb5, 0xc4,
+                                                            0xef, 0x4d, 0x7b, 0x51, 0x76, 0x5b, 0x65, 0x7f, 0x1d, 0xe5};
+    assert(SHENG_FP_PRODUCT_ID_BYTES == 20);
+    assert(memcmp(sheng_fp_product_id, k114c, sizeof k114c) == 0);
     assert(sheng_fp_answer_for("serial-number", 1, NULL, 64) == SHENG_FP_NONE);
     assert(sheng_fp_answer_for(NULL, 1, name, sizeof name) == SHENG_FP_NONE);
     const char *others[] = {"com.apple.driver.FairPlayIOKitX", "com.apple.driver.FairPlayIOKi", "com.apple.kernel",
@@ -46,6 +54,7 @@ int main(int argc, char **argv) {
         strcpy(name, others[i]);
         assert(sheng_fp_answer_for("serial-number", 1, name, sizeof name) == SHENG_FP_NONE);
         assert(sheng_fp_answer_for("unique-device-id", 0, name, sizeof name) == SHENG_FP_NONE);
+        assert(sheng_fp_answer_for("product-id", 0, name, sizeof name) == SHENG_FP_NONE);
     }
     /* A bundle name without a NUL inside its buffer is not read past the end. */
     char full[64];
@@ -86,7 +95,7 @@ def main() -> None:
     for marker in ('extern "C" OSObject *unixnu_dt_property_fallback(', 'sheng_fp_key_wanted(key)', 'preemption_enabled()',
                    'OSKextGetLoadedKextSummaryForAddress(caller, &summary)', 'sheng_fp_answer_for(key,',
                    'OSDynamicCast(IOPlatformExpertDevice, entry)', '"fp-identity"', 'SecureDTLookupEntry(',
-                   '"unique-chip-id"', 'OSCompareAndSwapPtr(', 'SHA256_Final('):
+                   '"unique-chip-id"', 'OSCompareAndSwapPtr(', 'SHA256_Final(', 'sheng_fp_product_id,'):
         require(marker in source, f'FairPlayIdentity.cpp lacks {marker!r}')
     order = [source.index(m) for m in ('sheng_fp_key_wanted(key)', 'preemption_enabled()',
                                        'OSKextGetLoadedKextSummaryForAddress(caller, &summary)')]

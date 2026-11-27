@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// macOS: answers FairPlayIOKit's by-name lookups of two device-tree properties that iBoot fills on a Mac and this board has no
-// value for, /chosen unique-device-id (16 bytes) and the root serial-number (10 characters, zero padded to 32 bytes). Without
-// them FairPlayIOKit's _getDeviceProperty reports -42651 (FairPlayUtilities.cpp:44) on the first FairPlay Streaming key request
-// (kern.unixnu_dt_miss, cd42). The XNU patch iokit-dt-property-miss-report.patch asks unixnu_dt_property_fallback when
+// macOS: answers FairPlayIOKit's by-name lookups of device-tree properties that iBoot fills on a Mac and this board has no
+// value for, /chosen unique-device-id (16 bytes) and the root serial-number (10 characters, zero padded to 32 bytes), and of
+// /product product-id (K114cAP's, a model constant kept out of the device tree for Photos' sake). Without them FairPlayIOKit's
+// _getDeviceProperty reports -42651 (FairPlayUtilities.cpp:44) on the first FairPlay Streaming key request
+// (kern.unixnu_dt_miss: cd42 unique-device-id and serial-number, cd43 product-id). The XNU patch iokit-dt-property-miss-report.patch asks unixnu_dt_property_fallback when
 // IORegistryEntry::getProperty(const char *) misses. Only a caller inside com.apple.driver.FairPlayIOKit gets an answer, so the
 // values never reach user space: no IOPlatformSerialNumber, nothing in ioreg. The values are SHA-256(label || /chosen
 // unique-chip-id), as SoftwareAES derives its keys (FairPlayIdentity.h). fp-identity=0 turns it off.
@@ -20,7 +21,7 @@ extern "C" boolean_t preemption_enabled(void);
 
 namespace {
 
-OSData *volatile gAnswer[3];
+OSData *volatile gAnswer[4];
 
 bool enabled()
 {
@@ -54,6 +55,13 @@ OSData *answer(enum sheng_fp_answer kind)
 {
     if (OSData *ready = gAnswer[kind]) {
         return ready;
+    }
+    if (kind == SHENG_FP_PRODUCT_ID) {
+        OSData *made = OSData::withBytes(sheng_fp_product_id, sizeof sheng_fp_product_id);
+        if (made && !OSCompareAndSwapPtr(nullptr, made, (void *volatile *)&gAnswer[kind])) {
+            made->release();
+        }
+        return gAnswer[kind];
     }
     uint64_t chip = 0;
     if (!chipId(&chip)) {
