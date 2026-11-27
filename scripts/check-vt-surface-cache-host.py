@@ -15,6 +15,9 @@ def main() -> None:
 
     assert 'SurfaceRelease = 1' in src
     assert 'lookupErr == kIOReturnNotPermitted' in src
+    assert 'if (!s->encoder && s->surfaces)' in src
+    assert 'if (!matched && hasUuid)' in src
+    assert 'if (!good) {\n            failed(40, int32_t(view.planes));\n            releaseSurface(client, id);\n        }' in src
     assert src.count('if (replied && !s->replyError && s->replyHasUuid) forgetSurfaces(s, &s->replyUuid, 1);') == 2
 
     harness = r'''

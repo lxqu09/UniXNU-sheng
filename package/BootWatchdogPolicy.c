@@ -82,7 +82,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.cameracaptured,com.apple.ReportMemoryException";
 #endif
-static char policy[2048],jobs[200],enable_jobs[200];
+static char policy[6144],jobs[200],enable_jobs[200];
 volatile int sheng_watchdog_policy_status=-1;
 
 // setup=1 or data-reset=2 (the install entry's "show Hello" choice): remove Setup's completion flags once, so this boot shows the Hello page.
@@ -151,8 +151,8 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  const int has_macos_defaults=0;
 #endif
  if(!enabled && !jobs[0] && !enable_jobs[0] && !lite && !has_macos_defaults)return 0;
- policy[0]=0;strlcat(policy,policy_head,sizeof(policy));
- if(enabled)strlcat(policy,policy_watchdogd,sizeof(policy));
+ policy[0]=0;if(strlcat(policy,policy_head,sizeof(policy))>=sizeof(policy))return EINVAL;
+ if(enabled && strlcat(policy,policy_watchdogd,sizeof(policy))>=sizeof(policy))return EINVAL;
  if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
  if(lite==2) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";
@@ -171,7 +171,7 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   if((error=append_job(&c)))return error;
  }
  for(const char *c=enable_jobs;*c;) {if((error=append_job_state(&c,0)))return error;}
- strlcat(policy,policy_tail,sizeof(policy));
+ if(strlcat(policy,policy_tail,sizeof(policy))>=sizeof(policy))return EINVAL;
  const char *directory="/private/var/db/com.apple.xpc.launchd";
  const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";
  if((error=copyout(directory,scratch,strlen(directory)+1)))goto done;

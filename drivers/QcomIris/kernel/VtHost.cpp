@@ -258,7 +258,10 @@ IOUserClient *processSurfaceClient(int pid) {
 
 void releaseSurface(IOUserClient *client, uint32_t id) {
     const uint64_t input = id;
-    if (client && id) surfaceMethod(client, SurfaceRelease, &input, 1, nullptr, 0, nullptr, 0);
+    if (client && id) {
+        const IOReturn r = surfaceMethod(client, SurfaceRelease, &input, 1, nullptr, 0, nullptr, 0);
+        if (r != kIOReturnSuccess) failed(43, r);
+    }
 }
 
 bool lookupSurface(IOUserClient *client, uint32_t id, SurfaceView &view, IOUserClient *holder = nullptr,
@@ -297,7 +300,10 @@ bool lookupSurface(IOUserClient *client, uint32_t id, SurfaceView &view, IOUserC
             view.plane[p] = {u64(at), u64(at + 0x08), u64(at + 0x18), u64(at + 0x20)};
         }
         good = view.id == id && view.base && view.size && view.planes == 2;
-        if (!good) failed(40, int32_t(view.planes));
+        if (!good) {
+            failed(40, int32_t(view.planes));
+            releaseSurface(client, id);
+        }
     } else if (holder || status != kIOReturnNotPermitted) {
         failed(41, status);
     }
@@ -588,6 +594,7 @@ void unmapBuffer(Session *s, Mapped &m) {
     if (m.memory) { m.memory->complete(); m.memory->release(); }
     if (m.sharedSg && m.sg) { giveSgList(m.sg); m.sg = nullptr; }
     OSSafeReleaseNULL(m.sg);
+    __atomic_store_n(&m.surfaceId, 0u, __ATOMIC_RELEASE);
     m = Mapped();
 }
 
@@ -2165,6 +2172,15 @@ void closeDevice(Session *s) {
     }
     s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = false;
     s->captureCount = 0;
+    // Drop cached IOSurface references when a decoder session idles out without dinv so lingering
+    // aerial sessions do not pin retired 4K pool surfaces; resume re-opens s->surfaces on demand.
+    if (!s->encoder && s->surfaces) {
+        IOLockLock(s->surfaceLock);
+        s->surfaces->clientClose();
+        OSSafeReleaseNULL(s->surfaces);
+        s->knownCount = 0;
+        IOLockUnlock(s->surfaceLock);
+    }
 }
 
 void teardown(Session *s) {
@@ -2841,6 +2857,7 @@ bool findKnownSurface(Session *s, uint32_t id, SurfaceView &view) {
 
 void rememberSurface(Session *s, uint32_t id, const SurfaceView &view) {
     constexpr unsigned cap = sizeof s->known / sizeof s->known[0];
+    static_assert(MaxCaptureBuffers < cap, "known surface cache must exceed MaxCaptureBuffers");
     if (s->knownCount >= cap) {
         unsigned victim = 0;
         for (; victim < s->knownCount; ++victim) {
@@ -2860,6 +2877,7 @@ void rememberSurface(Session *s, uint32_t id, const SurfaceView &view) {
         }
     }
     if (s->knownCount < cap) s->known[s->knownCount++] = {id, view};
+    else releaseSurface(s->surfaces, id);
 }
 
 // One message from the guest, on the guest's thread, with the IDs of the IOSurfaces that came with it.
@@ -2896,6 +2914,7 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
             IOLockUnlock(s->surfaceLock);
             if (!surface) failed(42, int32_t(surfaces[0]));
         }
+        bool matched = false;
         IOLockLock(s->lock);
         if (s->awaitedRequest == h.request) {
             s->replyError = error;
@@ -2904,8 +2923,14 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
             if (hasUuid) memcpy(s->replyUuid, uuid.value, 16);
             if (surface) s->replySurface = view;
             s->replied = true;
+            matched = true;
         }
         IOLockUnlock(s->lock);
+        if (!matched && hasUuid) {
+            uint8_t lateUuid[16];
+            memcpy(lateUuid, uuid.value, 16);
+            forgetSurfaces(s, &lateUuid, 1);
+        }
         IOLockWakeup(s->lock, &s->replied, false);
         if (h.type == cc("Demt")) {
             answerFrame(s, 0, 0, h.request);   // a dropped frame's sent from here (sendDemt)

@@ -35,7 +35,7 @@ struct write_args {int fd;user_addr_t cbuf;size_t nbyte;};
 struct fchown_args {int fd,uid,gid;};struct fchmod_args {int fd,mode;};
 struct unlink_args {user_addr_t path;};struct fsync_args {int fd;};struct fstat64_args {int fd;user_addr_t ub;};struct close_args {int fd;};
 static char jobs[200];static int enabled,calls,opens,closes,md_error,open_error,short_write,chown_error,bad_owner,close_error,marker_exists;
-static unsigned char written_data[3072];static size_t written_size;
+static unsigned char written_data[8192];static size_t written_size;
 static int setup_arg,reset_arg,lite_arg,unlink_error,unlinks;static char unlinked[2][128];static char enable_arg[200];
 static int PE_parse_boot_argn(const char *key,void *out,int n){if(!strcmp(key,"lite")){assert(n==4);memcpy(out,&lite_arg,4);return lite_arg!=0;}if(!strcmp(key,"setup")){assert(n==4);memcpy(out,&setup_arg,4);return setup_arg!=0;}if(!strcmp(key,"data-reset")){assert(n==4);memcpy(out,&reset_arg,4);return reset_arg!=0;}if(!strcmp(key,"disable-jobs")){assert(n==200);memcpy(out,jobs,200);return jobs[0]!=0;}if(!strcmp(key,"enable-jobs")){assert(n==200);memcpy(out,enable_arg,200);return enable_arg[0]!=0;}assert(!strcmp(key,"disable-watchdogd")&&n==4);memcpy(out,&enabled,4);return enabled!=0;}
 static int copyout(const void *s,uintptr_t d,size_t n){++calls;memcpy((void *)d,s,n);return 0;}
@@ -111,6 +111,11 @@ int main(void){
  /* Explicit enable-jobs overrides a default disabled job without duplicate keys. */
  reset();strcpy(jobs,"com.apple.CSCSupportd");strcpy(enable_arg,"com.apple.ReportMemoryException,com.openssh.sshd");
  assert(!run()&&!strstr((char*)written_data,"<key>com.apple.ReportMemoryException</key><true/>")&&strstr((char*)written_data,"<key>com.apple.ReportMemoryException</key><false/>"));
+ /* Full lite=2 + maximum legal disable-jobs + enable-jobs fits cleanly in policy[6144] with intact XML tail. */
+ reset();lite_arg=2;
+ for(unsigned i=0;i<199;++i){jobs[i]=(i&1)?',':(char)('a'+(i/2)%26);enable_arg[i]=(i&1)?',':(char)('A'+(i/2)%26);}
+ jobs[199]=0;enable_arg[199]=0;
+ assert(!run()&&written_size>2048&&written_size<sizeof(policy)&&!strcmp((char*)written_data+written_size-strlen(policy_tail),policy_tail));
  return 0;
 }
 '''
