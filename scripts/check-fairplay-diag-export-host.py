@@ -124,6 +124,8 @@ int main(void) {
                 '#include <assert.h>\n#include <string.h>\n'
                 + boot_args_decl + r'''
 int main(void) {
+    /* ReportMemoryException writes a diagnostic for every advisory memory-limit crossing (cd43: 62% CPU); off on both OSes. */
+    assert(strstr(PE_builtin_boot_args, " disable-jobs=com.apple.cameracaptured,com.apple.ReportMemoryException ") != NULL);
 #if XNU_TARGET_OS_OSX
     assert(strstr(PE_builtin_boot_args, " vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd") != NULL);
     assert(sizeof(PE_builtin_boot_args) < 512);

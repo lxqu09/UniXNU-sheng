@@ -246,6 +246,54 @@ static int unixnu_dt_miss SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dt_miss, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dt_miss, "A",
             "Device-tree properties asked for by name and not found");
 
+// External-method calls to FairPlayIOKit's user clients (the XNU patch iokit-fairplay-uc-call-report.patch records them).
+// Read with `sysctl -n kern.unixnu_fp_calls`; empty when the kernel lacks the patch.
+#include "FpCallExport.h"
+extern struct sheng_fp_call unixnu_uc_calls[SHENG_FP_CALL_RING] __attribute__((weak_import));
+extern uint32_t unixnu_uc_seq __attribute__((weak_import));
+extern uint32_t unixnu_uc_other_selectors __attribute__((weak_import));
+extern uint32_t unixnu_uc_sel_calls[SHENG_FP_CALL_SELECTORS] __attribute__((weak_import));
+extern uint32_t unixnu_uc_sel_failures[SHENG_FP_CALL_SELECTORS] __attribute__((weak_import));
+extern int32_t unixnu_uc_sel_last_failure[SHENG_FP_CALL_SELECTORS] __attribute__((weak_import));
+static int unixnu_fp_calls SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  struct sheng_fp_call_diag *diag = IOMallocData(sizeof *diag);
+  char *text = IOMallocData(SHENG_FP_CALL_TEXT);
+  int error = ENOMEM;
+  if (diag && text) {
+    memset(diag, 0, sizeof *diag);
+    diag->now = mach_absolute_time();
+    if (&unixnu_uc_seq && &unixnu_uc_calls && &unixnu_uc_other_selectors && &unixnu_uc_sel_calls && &unixnu_uc_sel_failures &&
+        &unixnu_uc_sel_last_failure) {
+      diag->seq = __atomic_load_n(&unixnu_uc_seq, __ATOMIC_ACQUIRE);
+      diag->other = __atomic_load_n(&unixnu_uc_other_selectors, __ATOMIC_RELAXED);
+      for (unsigned s = 0; s < SHENG_FP_CALL_SELECTORS; ++s) {
+        diag->calls[s] = __atomic_load_n(&unixnu_uc_sel_calls[s], __ATOMIC_RELAXED);
+        diag->failures[s] = __atomic_load_n(&unixnu_uc_sel_failures[s], __ATOMIC_RELAXED);
+        diag->last_failure[s] = __atomic_load_n(&unixnu_uc_sel_last_failure[s], __ATOMIC_RELAXED);
+      }
+      for (unsigned i = 0; i < SHENG_FP_CALL_RING; ++i) {
+        // A slot is copied only when its seq is the same before and after the copy (the writer sets 0 first).
+        const uint32_t seq = __atomic_load_n(&unixnu_uc_calls[i].seq, __ATOMIC_ACQUIRE);
+        struct sheng_fp_call copy;
+        memcpy(&copy, (const void *)&unixnu_uc_calls[i], sizeof copy);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (seq && __atomic_load_n(&unixnu_uc_calls[i].seq, __ATOMIC_RELAXED) == seq) {
+          copy.seq = seq;
+          diag->ring[i] = copy;
+        }
+      }
+    }
+    const size_t length = sheng_fp_call_text(diag, text, SHENG_FP_CALL_TEXT);
+    error = SYSCTL_OUT(req, text, length);
+  }
+  if (diag) IOFreeData(diag, sizeof *diag);
+  if (text) IOFreeData(text, SHENG_FP_CALL_TEXT);
+  return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_fp_calls, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_fp_calls, "A",
+            "External-method calls to FairPlayIOKit user clients");
+
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 /* Opt-in capture of the cache loader's own error log. Runs on the log writer,
  * reads one fixed file and stops after two minutes; ordinary boots do no I/O. */
