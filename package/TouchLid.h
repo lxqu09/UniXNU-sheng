@@ -25,6 +25,24 @@ struct touch_lid_feed {bool lifted;};
 // The keyboard probe's word: 1 while the lid sensor sees the cover closed over the screen.
 static inline bool touch_lid_closed_word(uint32_t word) {return word == 1;}
 
+// The display driver's panel-off word (NativeLegacyDisplay.cpp): non-zero while the panel is powered off or blanked.
+static inline bool touch_panel_off_word(uint32_t word) {return word != 0;}
+
+// One touch frame: whether to publish it to HID. Active contacts always publish; the first zero-contact frame after
+// active contacts publishes once to deliver Tip-Up; subsequent idle zero-contact frames are suppressed.
+static inline bool touch_should_publish(int contacts, bool *had_contacts)
+{
+    if (contacts > 0) {
+        *had_contacts = true;
+        return true;
+    }
+    if (*had_contacts) {
+        *had_contacts = false;
+        return true;
+    }
+    return false;
+}
+
 // One touch frame: what to do with it given the lid now.
 static inline enum touch_lid_action touch_lid_gate_step(struct touch_lid_gate *gate, bool closed)
 {

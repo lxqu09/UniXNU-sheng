@@ -32,6 +32,8 @@ extern const uint8_t native_touch_firmware[] __attribute__((weak_import));
 extern const uint32_t native_touch_firmware_size __attribute__((weak_import));
 // KeyboardProbe.cpp: 1 while the keyboard cover is closed over the screen (TouchLid.h).
 extern volatile uint32_t native_keyboard_lid_closed __attribute__((weak_import));
+// GopFramebuffer (NativeLegacyDisplay.cpp): 1 while the display panel is powered off or blanked.
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 }
 
 extern "C" {
@@ -439,9 +441,7 @@ extern "C" {volatile uint32_t native_touch_cost[9];}
 // opened, [2] reference rebuilds after sixty abnormal frames (far off the reference, or all 12 slots taken), [3] frames skipped while the lid is closed,
 // [4] stylus frames among those skipped while the lid is closed.
 extern "C" {volatile uint32_t native_touch_filter[5];}
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 static const nvt_contact kNoContacts[1] = {};   // publish(0, ...) reads no contact
-#endif
 static inline uint64_t touchTicks() {return mach_absolute_time();}
 static inline void touchCostAdd(unsigned slot, uint64_t from) {
     uint64_t ns = 0;
@@ -454,22 +454,27 @@ extern "C" void native_touch_set_sink(void (*sink)(void *), void *context) {gTou
 // Set while the scripted input (swipe) holds a contact down: the panel's own empty frames, which it reports about 110 times a second
 // with no finger on it, would lift that contact after every scripted frame (int-283: 1247 one-frame strokes, no swipe ever reached the UI).
 volatile bool gScriptedDown;
+// True when touch input should rest: keyboard cover closed (macOS) or display panel powered off/blanked (GopFramebuffer).
+static inline bool touchResting() {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-// KeyboardProbe.cpp's lid word (TouchLid.h, declared above): while the cover is closed over the screen, all contacts lift once and
-// later frames are dropped, so the cover lying on the glass does not flood WindowServer.
+    if (&native_keyboard_lid_closed &&
+        touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE)))
+        return true;
+#endif
+    if (&native_legacy_panel_off &&
+        touch_panel_off_word(__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE)))
+        return true;
+    return false;
+}
+// While the lid is closed or the panel is powered off, all contacts lift once and later frames are dropped.
 touch_lid_gate gTouchLidGate = TOUCH_LID_GATE_INIT;
-#endif
 void publish(unsigned count, const nvt_contact *c) {
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-    if (&native_keyboard_lid_closed) {
-        const bool closed = touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE));
-        switch (touch_lid_gate_step(&gTouchLidGate, closed)) {
-        case TouchLidDrop: return;
-        case TouchLidRelease: count = 0; break;
-        case TouchLidPass: break;
-        }
+    const bool resting = touchResting();
+    switch (touch_lid_gate_step(&gTouchLidGate, resting)) {
+    case TouchLidDrop: return;
+    case TouchLidRelease: count = 0; break;
+    case TouchLidPass: break;
     }
-#endif
     int ids[NVT_SLOTS], xs[NVT_SLOTS], ys[NVT_SLOTS];
     for (unsigned i = 0; i < count && i < NVT_SLOTS; ++i) {
         ids[i] = c[i].tracking_id; xs[i] = c[i].x; ys[i] = c[i].y < 0 ? c[i].y : (20319 - (c[i].y > 20319 ? 20319 : c[i].y));
@@ -908,9 +913,8 @@ static void touchThread(void *, wait_result_t) {
         nvt_touch_reset(s->core);
         mark(*s, 11);
         uint32_t lastCounter = 0xffffffffu;
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        bool hadContacts = false;
         touch_lid_feed lidFeed = TOUCH_LID_FEED_INIT;
-#endif
         unsigned tick = 0, rowTick = 0;
         s->mn = 0; s->mx = 0;
         // The firmware may not pulse GPIO25 in its idle (doze) mode, so the trigger is the frame counter: a peek of the first NVT_THP_PEEK_LEN bytes
@@ -926,9 +930,7 @@ static void touchThread(void *, wait_result_t) {
         uint64_t dozeAfter = 0, lastContact = mach_absolute_time(), lastWake = lastContact;
         nanoseconds_to_absolutetime(3000000000ull, &dozeAfter);
         bool dozeAsked = false;
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         uint64_t lastDozeAsk = 0;
-#endif
         const bool irqArmed = !pollOnly && armTouchIrq(*s);
         armSpiEngineIrq(*s);
         uint32_t seen = gTouchIrqEvents;
@@ -962,15 +964,16 @@ static void touchThread(void *, wait_result_t) {
                 const unsigned peekType = nvt_peek_type(pk);
                 native_touch_doze[3] = peekType;
                 if (peekType != 2 && peekType != 4) {lastCounter = nvt_peek_counter(pk); break;}
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-                // The touch core rests while the cover is closed over the screen: nothing is read or fed, and the first frame after it
-                // opens starts from a rebuilt reference (the cover's contact left the reference off the bare panel).
-                if (&native_keyboard_lid_closed) {
-                    const bool closed = touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE));
-                    switch (touch_lid_feed_step(&lidFeed, closed)) {
+                // The touch core rests while the cover is closed or the display panel is powered off/blanked:
+                // skip the 5418-byte full SPI frame read and 2160-node matrix scan, release active contacts once
+                // on entry, and rebuild the reference on the first frame after resuming.
+                {
+                    const bool resting = touchResting();
+                    switch (touch_lid_feed_step(&lidFeed, resting)) {
                     case TouchLidLift: {
                         lastCounter = nvt_peek_counter(pk);
-                        publish(0, kNoContacts);   // the lid gate turns the first of these into one release
+                        publish(0, kNoContacts);   // the resting gate turns the first of these into one release
+                        hadContacts = false;
                         native_touch_contacts = 0;
                         native_touch_filter[3] = native_touch_filter[3] + 1;
                         if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) native_touch_filter[4] = native_touch_filter[4] + 1;
@@ -984,14 +987,13 @@ static void touchThread(void *, wait_result_t) {
                     case TouchLidRebuild:
                         nvt_touch_rebuild(s->core, NVT_REBUILD_LID);
                         native_touch_filter[1] = native_touch_filter[1] + 1;
-                        IOLog("sheng touch: reference rebuilt after the lid opened (lid %u, heal %u, stylus frames %u)\n",
+                        IOLog("sheng touch: reference rebuilt after lid/panel wake (lid %u, heal %u, stylus frames %u)\n",
                               native_touch_filter[1], native_touch_filter[2], native_touch_filter[0]);
                         break;
                     case TouchLidFeed: break;
                     }
-                    if (closed) break;
+                    if (resting) break;
                 }
-#endif
                 if (nvt_peek_data_type(pk) == NVT_DATA_TYPE_STYLUS) {lastCounter = nvt_peek_counter(pk); native_touch_filter[0] = native_touch_filter[0] + 1; break;}
                 native_touch_loop_step = 4;
                 const uint64_t readAt = touchTicks();
@@ -1047,28 +1049,30 @@ static void touchThread(void *, wait_result_t) {
                 if (n > 0 || (n == 0 && !gScriptedDown)) {
                     native_touch_contacts = static_cast<uint32_t>(n);
                     if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}
-                    const auto reports = native_touch_hid_reports;
-                    const auto begins = pathTrace.lock && &native_touch_edge_stats ? native_touch_edge_stats[1] : 0;
-                    const auto edges = pathTrace.lock && &native_touch_edge_stats ? native_touch_edge_stats[2] : 0;
-                    publish(static_cast<unsigned>(n), out);
-                    if (pathTrace.lock) {
-                        touch_trace_row frame = {};
-                        frame.irq_us = touchUs(irq);
-                        frame.read_us = touchUs(readTime);
-                        frame.report_us = touchUs(mach_absolute_time());
-                        frame.counter = counter;
-                        frame.count = n;
-                        frame.merges = s->core->merges - merges;
-                        frame.peer_distance = UINT16_MAX;
-                        if (native_touch_hid_reports != reports && &native_hid_input_results) {
-                            frame.flags |= TouchReport;
-                            frame.hid_result = native_hid_input_results[6];
+                    if (touch_should_publish(n, &hadContacts)) {
+                        const auto reports = native_touch_hid_reports;
+                        const auto begins = pathTrace.lock && &native_touch_edge_stats ? native_touch_edge_stats[1] : 0;
+                        const auto edges = pathTrace.lock && &native_touch_edge_stats ? native_touch_edge_stats[2] : 0;
+                        publish(static_cast<unsigned>(n), out);
+                        if (pathTrace.lock) {
+                            touch_trace_row frame = {};
+                            frame.irq_us = touchUs(irq);
+                            frame.read_us = touchUs(readTime);
+                            frame.report_us = touchUs(mach_absolute_time());
+                            frame.counter = counter;
+                            frame.count = n;
+                            frame.merges = s->core->merges - merges;
+                            frame.peer_distance = UINT16_MAX;
+                            if (native_touch_hid_reports != reports && &native_hid_input_results) {
+                                frame.flags |= TouchReport;
+                                frame.hid_result = native_hid_input_results[6];
+                            }
+                            if (&native_touch_edge_stats) {
+                                frame.hid_begins = native_touch_edge_stats[1] - begins;
+                                frame.hid_edge_begins = native_touch_edge_stats[2] - edges;
+                            }
+                            recordPaths(*s->core, frame);
                         }
-                        if (&native_touch_edge_stats) {
-                            frame.hid_begins = native_touch_edge_stats[1] - begins;
-                            frame.hid_edge_begins = native_touch_edge_stats[2] - edges;
-                        }
-                        recordPaths(*s->core, frame);
                     }
                 }
                 touchCostAdd(8, processAt);
@@ -1086,20 +1090,17 @@ static void touchThread(void *, wait_result_t) {
                     native_touch_doze[2] = native_touch_doze[2] + 1;
                 } else if (now - lastContact >= dozeAfter && !gScriptedDown) {
                     dozeAsked = true;
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
                     lastDozeAsk = now;
-#endif
                     native_touch_doze[0] = native_touch_doze[0] + 1; native_touch_doze[2] = 0;
                     if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
                 }
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-                // Closed-lid frames are never processed, so the request above is made once; keep asking while the cover keeps the controller streaming.
+                // Closed-lid and panel-off frames are never processed, so rate-limit doze retries while the controller streams.
                 if (lidFeed.lifted && now - lastDozeAsk >= dozeAfter) {
+                    dozeAsked = true;
                     lastDozeAsk = now;
                     native_touch_doze[0] = native_touch_doze[0] + 1;
                     if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
                 }
-#endif
             }
             if (!irqArmed) IOSleep(pollOnly ? 2 : 10);   // fallback / diagnosis only
         }

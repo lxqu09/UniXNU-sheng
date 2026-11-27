@@ -65,6 +65,34 @@ static void lid_state_word(void)
     CHECK(!touch_lid_closed_word(0));
     CHECK(touch_lid_closed_word(1));
     CHECK(!touch_lid_closed_word(2));
+    CHECK(!touch_panel_off_word(0));
+    CHECK(touch_panel_off_word(1));
+}
+
+static void publish_suppresses_idle_zeros_and_preserves_tip_up(void)
+{
+    bool had_contacts = false;
+    // Idle frames before any touch never publish.
+    for (int i = 0; i < 10; ++i) CHECK(!touch_should_publish(0, &had_contacts));
+    CHECK(!had_contacts);
+    // Touch down and move always publish.
+    CHECK(touch_should_publish(1, &had_contacts));
+    CHECK(had_contacts);
+    CHECK(touch_should_publish(2, &had_contacts));
+    CHECK(had_contacts);
+    CHECK(touch_should_publish(1, &had_contacts));
+    CHECK(had_contacts);
+    // First zero-contact frame after touch publishes once (Tip-Up).
+    CHECK(touch_should_publish(0, &had_contacts));
+    CHECK(!had_contacts);
+    // Subsequent idle zero-contact frames do not publish.
+    for (int i = 0; i < 120; ++i) CHECK(!touch_should_publish(0, &had_contacts));
+    CHECK(!had_contacts);
+    // Next touch down publishes again.
+    CHECK(touch_should_publish(1, &had_contacts));
+    CHECK(had_contacts);
+    CHECK(touch_should_publish(0, &had_contacts));
+    CHECK(!had_contacts);
 }
 
 int main(void)
@@ -76,6 +104,7 @@ int main(void)
     lid_feed_close_lifts_once_open_rebuilds_once();
     lid_feed_closed_at_first_frame();
     lid_state_word();
+    publish_suppresses_idle_zeros_and_preserves_tip_up();
     printf("checks %u\n", checks);
     return 0;
 }
