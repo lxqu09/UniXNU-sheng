@@ -157,34 +157,30 @@ static inline size_t sheng_aks_diag_text(
     sheng_aks_diag_puts(out, limit, &at, "\nrecent:");
 
     unsigned any_ring = 0;
-    if (d->ring_seq > 0) {
-        const uint32_t first = d->ring_seq > SHENG_AKS_DIAG_RING
-                                   ? (d->ring_seq - SHENG_AKS_DIAG_RING + 1u)
-                                   : 1u;
-        for (uint32_t s = first; s <= d->ring_seq; ++s) {
-            const struct sheng_aks_ring_entry *e = &d->ring[(s - 1u) & (SHENG_AKS_DIAG_RING - 1u)];
-            if (e->seq != s) {
-                continue;
-            }
-            any_ring = 1;
-            sheng_aks_diag_puts(out, limit, &at, " ");
-            sheng_aks_diag_putu(out, limit, &at, e->seq);
-            sheng_aks_diag_puts(out, limit, &at, ":pid=");
-            sheng_aks_diag_puti(out, limit, &at, e->pid);
-            sheng_aks_diag_puts(out, limit, &at, ":sel=");
-            sheng_aks_diag_putu(out, limit, &at, e->selector);
-            sheng_aks_diag_puts(out, limit, &at, ":in=");
-            if (e->in_count) {
-                sheng_aks_diag_puti(out, limit, &at, e->in0_i32);
-            } else {
-                sheng_aks_diag_puts(out, limit, &at, "none");
-            }
-            sheng_aks_diag_puts(out, limit, &at, ":rc=");
-            sheng_aks_diag_putx(out, limit, &at, (uint32_t)e->rc);
-            if (s == UINT32_MAX) {
-                break;
-            }
+    const uint32_t span = d->ring_seq < SHENG_AKS_DIAG_RING
+                              ? d->ring_seq
+                              : (uint32_t)SHENG_AKS_DIAG_RING;
+    for (uint32_t i = 0; i < span; ++i) {
+        const uint32_t s = d->ring_seq - span + 1u + i;
+        const struct sheng_aks_ring_entry *e = &d->ring[(s - 1u) & (SHENG_AKS_DIAG_RING - 1u)];
+        if (e->seq != s) {
+            continue;
         }
+        any_ring = 1;
+        sheng_aks_diag_puts(out, limit, &at, " ");
+        sheng_aks_diag_putu(out, limit, &at, e->seq);
+        sheng_aks_diag_puts(out, limit, &at, ":pid=");
+        sheng_aks_diag_puti(out, limit, &at, e->pid);
+        sheng_aks_diag_puts(out, limit, &at, ":sel=");
+        sheng_aks_diag_putu(out, limit, &at, e->selector);
+        sheng_aks_diag_puts(out, limit, &at, ":in=");
+        if (e->in_count) {
+            sheng_aks_diag_puti(out, limit, &at, e->in0_i32);
+        } else {
+            sheng_aks_diag_puts(out, limit, &at, "none");
+        }
+        sheng_aks_diag_puts(out, limit, &at, ":rc=");
+        sheng_aks_diag_putx(out, limit, &at, (uint32_t)e->rc);
     }
     if (!any_ring) {
         sheng_aks_diag_puts(out, limit, &at, " none");

@@ -127,6 +127,15 @@ int main(void) {
     assert(strstr(out, " 20:pid=99999:sel=255:in=-2147483648:rc=0xe00002f0") != NULL);
     assert(strstr(out, " 50:pid=99999:sel=255:in=-2147483648:rc=0xe00002f0\n") != NULL);
 
+    /* Sequence near UINT32_MAX terminates cleanly without wraparound loop. */
+    struct sheng_aks_diag maxseq;
+    memset(&maxseq, 0, sizeof(maxseq));
+    maxseq.ring_seq = 0xffffffffu;
+    maxseq.ring[(0xffffffffu - 1u) & (SHENG_AKS_DIAG_RING - 1u)] =
+        (struct sheng_aks_ring_entry){0xffffffffu, 42, 17, 1, -501, 0};
+    n = sheng_aks_diag_text(&maxseq, out, sizeof(out));
+    assert(n > 0 && strstr(out, " 4294967295:pid=42:sel=17:in=-501:rc=0x0\n") != NULL);
+
     const size_t caps[] = {0, 1, 2, 3, 16, 64, 256, 1024, SHENG_AKS_DIAG_TEXT};
     for (unsigned i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
         check_bounded(&busy, caps[i]);

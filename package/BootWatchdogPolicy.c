@@ -74,11 +74,14 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // crossing at up to 62% of a CPU (macOS cd43/cd44).
 char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 disable-jobs=com.apple.cameracaptured,com.apple.ReportMemoryException sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040"
 #if XNU_TARGET_OS_OSX
-    " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 board-clock=7 gpu-pool=0 exec-env=iconservicesagent:CI_ENABLE_MPS=0"
-    " vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd"
+    " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 board-clock=7 gpu-pool=0 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,Music"
     " gpu-owned-coherent=1"
 #endif
     ;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
+ "com.apple.cameracaptured,com.apple.ReportMemoryException";
+#endif
 static char policy[2048],jobs[200],enable_jobs[200];
 volatile int sheng_watchdog_policy_status=-1;
 
@@ -113,6 +116,15 @@ static int append_job_state(const char **cursor,int disabled) {
 
 static int append_job(const char **cursor) {return append_job_state(cursor,1);}
 
+static int job_in_list(const char *list,const char *start,size_t len) {
+ for(const char *p=list;*p;) {
+  const char *q=p;while(*q && *q!=',')++q;
+  if((size_t)(q-p)==len && !memcmp(p,start,len))return 1;
+  p=*q?q+1:q;
+ }
+ return 0;
+}
+
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  proc_t p=process;
  int enabled=0,error=0,fd=-1;int32_t result=0;
@@ -133,7 +145,12 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   return error;
  }
  if(setup==1)printf("sheng setup flags reset: Hello page on this boot\n");
- if(!enabled && !jobs[0] && !enable_jobs[0] && !lite)return 0;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ const int has_macos_defaults=1;
+#else
+ const int has_macos_defaults=0;
+#endif
+ if(!enabled && !jobs[0] && !enable_jobs[0] && !lite && !has_macos_defaults)return 0;
  policy[0]=0;strlcat(policy,policy_head,sizeof(policy));
  if(enabled)strlcat(policy,policy_watchdogd,sizeof(policy));
  if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
@@ -141,7 +158,18 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";
   if((error=append_job(&icon_agent)))return error;
  }
- for(const char *c=jobs;*c;) {if((error=append_job(&c)))return error;}
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ for(const char *c=macos_disabled_jobs;*c;) {
+  const char *e=c;while(*e && *e!=',')++e;
+  if(e>c && (job_in_list(jobs,c,(size_t)(e-c)) || job_in_list(enable_jobs,c,(size_t)(e-c)))) {c=*e?e+1:e;continue;}
+  if((error=append_job(&c)))return error;
+ }
+#endif
+ for(const char *c=jobs;*c;) {
+  const char *e=c;while(*e && *e!=',')++e;
+  if(e>c && job_in_list(enable_jobs,c,(size_t)(e-c))) {c=*e?e+1:e;continue;}
+  if((error=append_job(&c)))return error;
+ }
  for(const char *c=enable_jobs;*c;) {if((error=append_job_state(&c,0)))return error;}
  strlcat(policy,policy_tail,sizeof(policy));
  const char *directory="/private/var/db/com.apple.xpc.launchd";

@@ -112,14 +112,16 @@ void native_aks_opened(void) {
 }
 void native_aks_call(uint32_t selector, int32_t result) {
     __atomic_add_fetch(&native_aks_calls, 1u, __ATOMIC_RELAXED);
+    uint32_t count = 0;
     if (selector < SHENG_AKS_DIAG_SELECTORS) {
-        __atomic_add_fetch(&native_aks_sel_count[selector], 1u, __ATOMIC_RELAXED);
+        count = __atomic_add_fetch(&native_aks_sel_count[selector], 1u, __ATOMIC_RELAXED);
         __atomic_store_n(&native_aks_sel_rc[selector], result, __ATOMIC_RELAXED);
     } else {
         __atomic_add_fetch(&native_aks_overflow_calls, 1u, __ATOMIC_RELAXED);
         __atomic_store_n(&native_aks_last_overflow_sel, selector, __ATOMIC_RELAXED);
     }
-    aks_publish();
+    if ((selector != 10u && selector != 11u) || count == 1u || result != 0)
+        aks_publish();
 }
 void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
     int32_t bag = 0;
@@ -139,6 +141,7 @@ void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_
         const uint32_t seq = __atomic_add_fetch(&native_aks_ring_seq, 1u, __ATOMIC_RELAXED);
         struct sheng_aks_ring_entry *slot = &native_aks_ring[(seq - 1u) & (SHENG_AKS_DIAG_RING - 1u)];
         __atomic_store_n(&slot->seq, 0u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
         slot->pid = &proc_selfpid ? proc_selfpid() : 0;
         slot->selector = selector;
         slot->in_count = scalar_in_count;

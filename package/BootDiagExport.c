@@ -191,7 +191,9 @@ static int unixnu_aks_diag SYSCTL_HANDLER_ARGS {
       diag->ring_seq = __atomic_load_n(&native_aks_ring_seq, __ATOMIC_ACQUIRE);
       for (unsigned i = 0; i < SHENG_AKS_DIAG_RING; ++i) {
         const uint32_t seq = __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_ACQUIRE);
-        struct sheng_aks_ring_entry copy = native_aks_ring[i];
+        struct sheng_aks_ring_entry copy;
+        memcpy(&copy, (const void *)&native_aks_ring[i], sizeof copy);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (seq && __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_RELAXED) == seq) {
           copy.seq = seq;
           diag->ring[i] = copy;

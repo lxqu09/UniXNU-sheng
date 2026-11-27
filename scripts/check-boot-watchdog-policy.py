@@ -100,5 +100,22 @@ int main(void){
 (out/'test.c').write_text(prefix+body+main)
 subprocess.run(['clang','-std=c11','-Wall','-Wextra','-Werror','-O1','-g','-fsanitize=address,undefined',str(out/'test.c'),'-o',str(out/'test')],check=True,timeout=45)
 subprocess.run([str(out/'test')],check=True,timeout=10)
+osx_main=r'''
+static unsigned char scratch[4096];
+static void reset(void){enabled=1;jobs[0]=0;calls=opens=closes=md_error=open_error=short_write=chown_error=bad_owner=close_error=marker_exists=0;written_size=0;setup_arg=reset_arg=lite_arg=unlink_error=unlinks=0;enable_arg[0]=0;}
+static int run(void){return sheng_boot_watchdog_policy(NULL,(uintptr_t)scratch);}
+int main(void){
+ /* macOS keeps cameracaptured and ReportMemoryException disabled even when command-line disable-jobs overrides PE_builtin_boot_args. */
+ reset();strcpy(jobs,"com.apple.CSCSupportd,com.apple.mdmclient.daemon.runatboot");
+ assert(!run()&&strstr((char*)written_data,"<key>com.apple.cameracaptured</key><true/>")&&strstr((char*)written_data,"<key>com.apple.ReportMemoryException</key><true/>")&&strstr((char*)written_data,"<key>com.apple.CSCSupportd</key><true/>"));
+ /* Explicit enable-jobs overrides a default disabled job without duplicate keys. */
+ reset();strcpy(jobs,"com.apple.CSCSupportd");strcpy(enable_arg,"com.apple.ReportMemoryException,com.openssh.sshd");
+ assert(!run()&&!strstr((char*)written_data,"<key>com.apple.ReportMemoryException</key><true/>")&&strstr((char*)written_data,"<key>com.apple.ReportMemoryException</key><false/>"));
+ return 0;
+}
+'''
+(out/'test_osx.c').write_text(prefix+body+osx_main)
+subprocess.run(['clang','-std=c11','-DXNU_TARGET_OS_OSX=1','-Wall','-Wextra','-Werror','-O1','-g','-fsanitize=address,undefined',str(out/'test_osx.c'),'-o',str(out/'test_osx')],check=True,timeout=45)
+subprocess.run([str(out/'test_osx')],check=True,timeout=10)
 (out/'report.json').write_text(json.dumps(dict(passed=True,source_body_sha256=hashlib.sha256(body.encode()).hexdigest(),syscalls_substituted=True,hardware_policy_accepted=False),indent=2)+'\n')
 print('PASS: production policy initializer; opt-in gate, exact content, ownership/mode checks, no overwrite, partial-write/close failures, marker and cleanup')
