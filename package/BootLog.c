@@ -451,7 +451,8 @@ static char boot_log_reset_probe_text[240], boot_log_reset_result[120], boot_log
 struct boot_log_msgbuf {int msg_magic, msg_size, msg_bufx, msg_bufr; char *msg_bufc;};
 extern struct boot_log_msgbuf *msgbufp;
 
-enum {LogBlock = 4096, LogMsgFirst = 1, LogMsgBlocks = 32, LogSlotFirst = 33, LogSlotBlocks = 16, LogPeriodMs = 2000, LogMaxErrors = 3,
+enum {LogBlock = 4096, LogMsgFirst = 1, LogMsgBlocks = 32, LogSlotFirst = 33, LogSlotBlocks = 16, LogPeriodMs = 2000,
+      LogSteadyUptimeS = 180, LogSteadyPeriodMs = 30000, LogMaxErrors = 3,
       LogExportStage = 64};   // export bytes staged per write: 256 KiB
 
 
@@ -3093,7 +3094,14 @@ static void writer(void *arg, wait_result_t result) {
       if (took > 4 * f) ++rounds_slow;
     }
     log_round_began = 0;
-    IOSleep(LogPeriodMs);
+    // After steady-state boot uptime (> 180 s with no panic, write errors, or active diag/autoreset window), relax
+    // periodic UFS log sync cadence from 2 s to 30 s; boot_log_panic_flush() still flushes synchronously on panic.
+    uint32_t sleep_ms = LogPeriodMs;
+    if (now > LogSteadyUptimeS && !boot_log_panicked && ok && !errors && diag != 1 &&
+        (!autoreset || now + 35 < autoreset)) {
+      sleep_ms = LogSteadyPeriodMs;
+    }
+    IOSleep(sleep_ms);
   }
 }
 

@@ -1939,8 +1939,10 @@ void gpuDcvsThread(void *, wait_result_t) {
     uint32_t touches = &native_hid_input_events ? native_hid_input_events[6] : 0;
     bool idle = false;
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
+    uint64_t floorIdleSince = lastT;
+    unsigned sleepMs = 16;
     for (;;) {
-        IOSleep(16);
+        IOSleep(sleepMs);
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
         if(tracePerf && !(++perfTick&1))gpuPerfTick(busy);
         uint64_t ns = 0;
@@ -1953,7 +1955,8 @@ void gpuDcvsThread(void *, wait_result_t) {
         // Work in this window: 1 % of it busy or more, or jobs in the ring. A window with a trace of busy time and no job (every
         // idle window has one: 298 of 298 in a 10 s idle stretch, 1 us each) is rest, or the GPU never rests, the wake boost never
         // fires and the first job after a pause runs its first 16 ms at the floor.
-        const bool active = busyNs * 100 >= ns || gpuRd(A740_CP_RB_RPTR) != gpuRd(A740_CP_RB_WPTR);
+        const bool ringPending = gpuRd(A740_CP_RB_RPTR) != gpuRd(A740_CP_RB_WPTR);
+        const bool active = busyNs * 100 >= ns || ringPending;
         ++seen;
         if (busyNs) {
             ++seenBusy;
@@ -2024,6 +2027,15 @@ void gpuDcvsThread(void *, wait_result_t) {
             if (voted) {hold = want > cur; cur = want; native_gpu_dcvs[1] = cur; native_gpu_dcvs[2] = native_gpu_dcvs[2] + 1;}
             else native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
             down = 0;
+        }
+        if (tracePerf || cur != floor || active || ringPending || t < touchEnd || t < wakeEnd ||
+            (sleepMs > 16 && busyNs >= 160000ull)) {
+            floorIdleSince = t;
+            sleepMs = 16;
+        } else {
+            uint64_t floorQuietNs = 0;
+            absolutetime_to_nanoseconds(t - floorIdleSince, &floorQuietNs);
+            sleepMs = floorQuietNs >= 500000000ull ? 100 : 16;
         }
         if (winNs >= 10000000000ull) {
             native_gpu_dcvs[4] = (uint32_t)(winBusy * 100 / winNs);
