@@ -812,6 +812,16 @@ NativeAdrenoSubmit *ensureSubmit() {
     if (!gSubmit) gSubmit = new NativeAdrenoSubmit;
     return gSubmit;
 }
+// NativeAdrenoAbiSubmit is about 3.9 KiB at 160 buffers: as a local it pushed the self-test frames (userClientTest with the
+// inlined ucRound/ucStress, wrapperRound) past 4 KiB and into ___chkstk_darwin. Each use takes a zeroed heap copy (the same
+// value as `NativeAdrenoAbiSubmit submit{}`), freed when it goes out of scope.
+struct AbiSubmitScratch {
+    NativeAdrenoAbiSubmit *p = static_cast<NativeAdrenoAbiSubmit *>(IOMallocZeroData(sizeof(NativeAdrenoAbiSubmit)));
+    AbiSubmitScratch() = default;
+    AbiSubmitScratch(const AbiSubmitScratch &) = delete;
+    AbiSubmitScratch &operator=(const AbiSubmitScratch &) = delete;
+    ~AbiSubmitScratch() {if (p) IOFreeData(p, sizeof(NativeAdrenoAbiSubmit));}
+};
 extern "C" {
 // open, query, then per round: alloc/map status, submit, wait, verified words (of 4), cpu map/unmap, frees, GFSR
 uint32_t native_gpu_uc[16];
@@ -858,12 +868,14 @@ int ucRound(unsigned round, uint64_t ibIova, uint64_t tgtIova, uint32_t pattern,
     }
     for (unsigned i = 0; i < 12; ++i) iw[i] = words[i];
     if (!step(ibMem->publishForDevice(0, 4096, false)) || !step(tgtMem->publishForDevice(0, 4096, true))) return -1;
-    NativeAdrenoAbiSubmit submit{};
-    submit.buffer_count = 1;
-    submit.buffers[0] = {ib.handle, ibIova, sizeof words};
+    AbiSubmitScratch scratch;
     NativeAdrenoAbiSubmitReply sr{};
     int matched = -1;
-    if (step(ucCall(NativeAdrenoMethodSubmit, &submit, &sr))) {
+    if (scratch.p) {
+        scratch.p->buffer_count = 1;
+        scratch.p->buffers[0] = {ib.handle, ibIova, sizeof words};
+    }
+    if ((scratch.p || step(kIOReturnNoMemory)) && step(ucCall(NativeAdrenoMethodSubmit, scratch.p, &sr))) {
         NativeAdrenoAbiWaitFence wait{sr.fence, 200000000ull};
         if (step(ucCall(NativeAdrenoMethodWaitFence, &wait, nullptr)) && step(tgtMem->acquireDeviceWrites(0, 4096))) {
             matched = (tw[0] == values[0]) + (tw[1] == values[1]) + (tw[2] == values[2]) + (tw[3] == 0xdeadbeef);
@@ -939,8 +951,9 @@ void ucStress() {
                 words[i * 4 + 1] = uint32_t(addrs[i]); words[i * 4 + 2] = uint32_t(addrs[i] >> 32); words[i * 4 + 3] = vals[i];
             }
             for (unsigned i = 0; i < 8; ++i) iw[i] = words[i];
-            if (built && !im->publishForDevice(0, 4096, false) && !bm->publishForDevice(0, 16u << 20, true)) {
-                NativeAdrenoAbiSubmit submit{};
+            AbiSubmitScratch scratch;
+            if (scratch.p && built && !im->publishForDevice(0, 4096, false) && !bm->publishForDevice(0, 16u << 20, true)) {
+                NativeAdrenoAbiSubmit &submit = *scratch.p;
                 submit.buffer_count = 1;
                 submit.buffers[0] = {ib.handle, kIbIova, sizeof words};
                 NativeAdrenoAbiSubmitReply sr{};
@@ -973,8 +986,9 @@ void ucStress() {
             if (AdrenoPM4Type7(0x3d, 3, &words[0]) == AdrenoPM4Success) {
                 words[1] = uint32_t(kTgtIova); words[2] = uint32_t(kTgtIova >> 32); words[3] = 0xb0057000u;
                 for (unsigned i = 0; i < 4; ++i) iw[i] = words[i];
-                if (!im->publishForDevice(0, 4096, false) && !tm->publishForDevice(0, 4096, true)) {
-                    NativeAdrenoAbiSubmit submit{};
+                AbiSubmitScratch scratch;
+                if (scratch.p && !im->publishForDevice(0, 4096, false) && !tm->publishForDevice(0, 4096, true)) {
+                    NativeAdrenoAbiSubmit &submit = *scratch.p;
                     submit.buffer_count = 1;
                     submit.buffers[0] = {ib.handle, kIbIova, sizeof words};
                     uint64_t fences[kJobs] = {};
@@ -1153,11 +1167,14 @@ int wrapperRound(IOService *svc, int &ok, int &n, IOReturn &err, int &errAt, uin
                 }
                 for (unsigned i = 0; i < 12; ++i) iw[i] = words[i];
                 __asm__ volatile("dsb sy" ::: "memory");
-                NativeAdrenoAbiSubmit submit{};
-                submit.buffer_count = 1;
-                submit.buffers[0] = {ib.handle, ibIova, sizeof words};
+                AbiSubmitScratch scratch;
+                if (scratch.p) {
+                    scratch.p->buffer_count = 1;
+                    scratch.p->buffers[0] = {ib.handle, ibIova, sizeof words};
+                }
                 NativeAdrenoAbiSubmitReply sr{};
-                if (step(built ? 0 : kIOReturnInternalError) && step(wcall(uc, NativeAdrenoMethodSubmit, &submit, &sr))) {
+                if (step(built ? 0 : kIOReturnInternalError) && (scratch.p || step(kIOReturnNoMemory)) &&
+                    step(wcall(uc, NativeAdrenoMethodSubmit, scratch.p, &sr))) {
                     NativeAdrenoAbiWaitFence wait{sr.fence, 200000000ull};
                     if (step(wcall(uc, NativeAdrenoMethodWaitFence, &wait, nullptr))) {
                         __asm__ volatile("dsb sy" ::: "memory");
