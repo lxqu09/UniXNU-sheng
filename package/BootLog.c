@@ -452,7 +452,9 @@ struct boot_log_msgbuf {int msg_magic, msg_size, msg_bufx, msg_bufr; char *msg_b
 extern struct boot_log_msgbuf *msgbufp;
 
 enum {LogBlock = 4096, LogMsgFirst = 1, LogMsgBlocks = 32, LogSlotFirst = 33, LogSlotBlocks = 16, LogPeriodMs = 2000,
-      LogSteadyUptimeS = 180, LogSteadyPeriodMs = 30000, LogMaxErrors = 3,
+      // LogSteadyPeriodMs stays at the 2 s period: cd52-oc reset hard 0.3 s after its first 30 s steady sleep began, and the
+      // log kept nothing of the last seconds. Relax it again only once desktop sessions run stable for long.
+      LogSteadyUptimeS = 180, LogSteadyPeriodMs = LogPeriodMs, LogMaxErrors = 3,
       LogExportStage = 64};   // export bytes staged per write: 256 KiB
 
 
@@ -3094,8 +3096,9 @@ static void writer(void *arg, wait_result_t result) {
       if (took > 4 * f) ++rounds_slow;
     }
     log_round_began = 0;
-    // After steady-state boot uptime (> 180 s with no panic, write errors, or active diag/autoreset window), relax
-    // periodic UFS log sync cadence from 2 s to 30 s; boot_log_panic_flush() still flushes synchronously on panic.
+    // After steady-state boot uptime (> 180 s with no panic, write errors, or active diag/autoreset window) the writer may
+    // sleep LogSteadyPeriodMs instead (now equal to LogPeriodMs, see its definition); boot_log_panic_flush() still flushes
+    // synchronously on panic, but a hard reset leaves only what the last periodic write saved.
     uint32_t sleep_ms = LogPeriodMs;
     if (now > LogSteadyUptimeS && !boot_log_panicked && ok && !errors && diag != 1 &&
         (!autoreset || now + 35 < autoreset)) {
