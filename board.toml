@@ -309,7 +309,9 @@ ramdisk_max_bytes = 199229440
 "target" = "macos27"
 "build" = "26C5035r"
 # The Adreno Metal plugin (macos27 build) in the payload's addon, with the boot shim: the kernel writes it to /Library/GPUBundles.
+# Default to upstream NativeMetal ("native"); pass --gpu-backend m2v (or UNIXNU_GPU_BACKEND=m2v) for the m2v + Turnip fallback.
 "gpu_addon" = true
+"gpu_backend" = "native"
 # The macOS seed keeps the Data template's owners, so it is made as root (runtime.py prints the command).
 "data_seed_tool" = "scripts/make-macos-data-seed.py"
 "skip_setup" = false
