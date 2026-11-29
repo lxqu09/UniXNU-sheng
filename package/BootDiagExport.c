@@ -436,10 +436,13 @@ static void note(const char *text, const char *path, int error) {
 }
 
 static void add(const char *path, uint32_t root, vfs_context_t ctx) {
-  const unsigned macos_limit=bl_macos_file_limit(path);
-  if(!bl_latency_file(path) && !cache_path(path) && !macos_limit)return;
+  const int phase1_ring = bl_phase1_path(path);
+  if (phase1_ring && root != sizeof diag_roots / sizeof diag_roots[0]) return;
+  const unsigned macos_limit = phase1_ring ? bl_phase1_limit(path) : bl_macos_file_limit(path);
+  if (!bl_latency_file(path) && !cache_path(path) && !macos_limit) return;
   vnode_t file = NULLVP;
-  int error = vnode_lookup(path, 0, &file, ctx);
+  int error = vnode_lookup(path, phase1_ring ? VNODE_LOOKUP_NOFOLLOW_ANY : 0, &file, ctx);
+  if (!error && phase1_ring && vnode_vtype(file) != VREG) {vnode_put(file); return;}
   if (error) {note("lookup", path, error); ++boot_diag_errors; return;}
   struct vnode_attr va;
   VATTR_INIT(&va);
@@ -450,6 +453,7 @@ static void add(const char *path, uint32_t root, vfs_context_t ctx) {
   error = vnode_getattr(file, &va, ctx);
   vnode_put(file);
   if (error) {note("getattr", path, error); ++boot_diag_errors; return;}
+  if (phase1_ring && (!bl_phase1_uid_ok(path, (unsigned)va.va_uid) || !va.va_data_size || va.va_data_size > macos_limit)) return;
   if (diag_count >= DiagMaxFiles) {note("unlisted", path, (int)(va.va_data_size >> 10)); ++diag_skipped_count; return;}
   struct diag_file *f = &diag_files[diag_count++];
   strlcpy(f->path, path, sizeof f->path);
@@ -623,6 +627,184 @@ static void latency_tick(void) {
 enum {DiagShots = 24, DiagBurst = 6, DiagBurstEvery = 10};
 extern volatile uint64_t native_gop_virtual __attribute__((weak_import));
 extern void native_legacy_direct_snapshot(void) __attribute__((weak_import));   // direct scanout: the surface on screen into the boot memory
+extern uint32_t native_legacy_phase1_latch_snapshot(void *, uint32_t) __attribute__((weak_import));
+extern uint32_t native_legacy_phase1_e1_snapshot(void *, uint32_t) __attribute__((weak_import));
+enum { Phase1DisplayCapacity = 32 + 32768 * 48, Phase1E1Capacity = 32 + 8192 * 48 };
+static void *phase1_display_data;
+static uint32_t phase1_display_size;
+static void *phase1_e1_data;
+static uint32_t phase1_e1_size;
+static const char phase1_e1_name[] __attribute__((section("__DATA_CONST,__const"))) = "kernel.phase1.e1.bin";
+static const char phase1_e1_note[] __attribute__((section("__DATA_CONST,__const"))) = "phase1-e1-budget";
+
+extern _Bool native_legacy_phase1_snapshot(uint64_t *, unsigned) __attribute__((weak_import));
+extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_scan_return[3] __attribute__((weak_import));
+extern volatile uint64_t native_legacy_e1_stats[16] __attribute__((weak_import));
+extern volatile uint64_t native_legacy_c2_stats[8] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
+extern volatile uint64_t native_adreno_submit_us[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_bo_memory[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_bo_contig[2] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_freed_outside __attribute__((weak_import));
+extern volatile uint64_t native_adreno_obs3_stats[2][26] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_maint_scoped __attribute__((weak_import));
+extern volatile uint32_t native_adreno_impw_seed_skip __attribute__((weak_import));
+extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
+
+// Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
+// Read with `sysctl -n kern.unixnu_disp_diag` and `sysctl -b kern.unixnu_p1disp01 > p1disp01.bin`.
+static int unixnu_p1disp01 SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&native_legacy_phase1_latch_snapshot) return ENOENT;
+  void *buf = IOMallocAligned(Phase1DisplayCapacity, PAGE_SIZE);
+  if (!buf) return ENOMEM;
+  const uint32_t bytes = native_legacy_phase1_latch_snapshot(buf, Phase1DisplayCapacity);
+  const int error = bytes ? SYSCTL_OUT(req, buf, bytes) : ENOENT;
+  IOFreeAligned(buf, Phase1DisplayCapacity);
+  return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_p1disp01, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_p1disp01, "S",
+            "Live snapshot of GopFramebuffer P1DISP01 latch ring (requires phase1-obs=1)");
+
+#define DD_PUT(...) do { \
+  if (len + 420 < DispDiagCap) { \
+    int n_ = snprintf(text + len, DispDiagCap - len, __VA_ARGS__); \
+    if (n_ > 0 && len + (size_t)n_ < DispDiagCap) len += (size_t)n_; \
+  } \
+} while (0)
+
+static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  enum { DispDiagCap = 8192 };
+  char *text = IOMallocData(DispDiagCap);
+  uint64_t *dobs = IOMallocData(40 * sizeof(uint64_t));
+  if (!text || !dobs) {
+    if (text) IOFreeData(text, DispDiagCap);
+    if (dobs) IOFreeData(dobs, 40 * sizeof(uint64_t));
+    return ENOMEM;
+  }
+  size_t len = 0;
+  const uint64_t now_abs = mach_absolute_time();
+  uint64_t now_ns = 0;
+  absolutetime_to_nanoseconds(now_abs, &now_ns);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+  static const char f_time[] BL_DC_STR = "[disp clock] uptime_us=%llu mach_abs=%llu\n";
+  DD_PUT(f_time, (unsigned long long)(now_ns / 1000), (unsigned long long)now_abs);
+  if (&native_legacy_frame_lag) {
+    static const char f_lag[] BL_DC_STR = "[mfb lag] -2=%u -1=%u 0=%u +1=%u +2=%u +3=%u 4+=%u unk=%u\n";
+    const volatile uint32_t *l = native_legacy_frame_lag;
+    DD_PUT(f_lag, l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]);
+  }
+  if (&native_legacy_scan_return) {
+    static const char f_scan[] BL_DC_STR = "[mfb scan] chk=%u hand=%u ovl=%u\n";
+    const volatile uint32_t *s = native_legacy_scan_return;
+    DD_PUT(f_scan, s[0], s[1], s[2]);
+  }
+  if (&native_legacy_e1_stats) {
+    static const char f_e1[] BL_DC_STR =
+      "[mfb e1] mode=%llu q=%llu r0=%llu r1=%llu z=%llu fb=%llu cont=%llu/%lluus/%lluus early=%llu sw=%lluus gw=%lluus irq=%u tfb=%u\n";
+    const volatile uint64_t *e = native_legacy_e1_stats;
+    DD_PUT(f_e1,
+           (unsigned long long)e[0], (unsigned long long)e[1], (unsigned long long)e[2],
+           (unsigned long long)e[3], (unsigned long long)e[4], (unsigned long long)e[5],
+           (unsigned long long)e[6], (unsigned long long)e[7], (unsigned long long)e[8],
+           (unsigned long long)e[9], (unsigned long long)e[10], (unsigned long long)e[11],
+           (unsigned)e[12], (unsigned)e[13]);
+  }
+  if (&native_legacy_c2_stats) {
+    static const char f_c2[] BL_DC_STR = "[mfb c2] sfi=%llu sm=%llu/%llx col=%llu/%llu dsi=%llu/%llu err=0x%x\n";
+    const volatile uint64_t *c = native_legacy_c2_stats;
+    DD_PUT(f_c2,
+           (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)c[2],
+           (unsigned long long)c[3], (unsigned long long)c[4], (unsigned long long)c[5],
+           (unsigned long long)c[7], (unsigned)c[6]);
+  }
+  if (&native_legacy_direct) {
+    static const char f_dir[] BL_DC_STR =
+      "[direct scanout] flips=%u mapped=%u mapfail=%u latch>50ms=%u max=%uus mean=%uus released=%u copied=%u to_boot=%u held=%u total=%uus longest=%uus waits>=250ms=%u waits>=8ms=%u\n";
+    const volatile uint32_t *d = native_legacy_direct;
+    DD_PUT(f_dir, d[0], d[1], d[2], d[3], d[4], d[0] ? d[5] / d[0] : 0, d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13]);
+  }
+  if (&native_legacy_swapstat) {
+    static const char f_sw[] BL_DC_STR =
+      "[swap stats] validated=%u kicks=%u in_flight=%u not_ready=%u no_head=%u latch=%u fence_waits=%u copy=%u blank=%u flips=%u latches=%u retires=%u slow=%u longest=%uus max_depth=%u\n";
+    const volatile uint32_t *w = native_legacy_swapstat;
+    DD_PUT(f_sw, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[15]);
+  }
+  if (&native_legacy_phase1_snapshot && native_legacy_phase1_snapshot(dobs, 40)) {
+    static const char f_dobs[] BL_DC_STR = "[direct obs] %02x %016llx %016llx %016llx %016llx\n";
+    for (unsigned i = 0; i < 40; i += 4) {
+      DD_PUT(f_dobs, i,
+             (unsigned long long)dobs[i], (unsigned long long)dobs[i + 1],
+             (unsigned long long)dobs[i + 2], (unsigned long long)dobs[i + 3]);
+    }
+  }
+  if (&native_adreno_method_stats) {
+    static const char f_mh[] BL_DC_STR = "[adreno methods]";
+    static const char f_mi[] BL_DC_STR = " %u:%u/%u/%u";
+    static const char f_nl[] BL_DC_STR = "\n";
+    DD_PUT(f_mh);
+    for (unsigned m = 0; m < 20; ++m) {
+      DD_PUT(f_mi, m, native_adreno_method_stats[m][0], native_adreno_method_stats[m][1], native_adreno_method_stats[m][3]);
+    }
+    DD_PUT(f_nl);
+  }
+  if (&native_adreno_submit_us) {
+    static const char f_su[] BL_DC_STR =
+      "[submit us] n=%llu validate=%llu audit=%llu publish=%llu log=%llu ring=%llu total=%llu\n";
+    const volatile uint64_t *u = native_adreno_submit_us;
+    DD_PUT(f_su, (unsigned long long)u[0], (unsigned long long)u[1], (unsigned long long)u[2],
+           (unsigned long long)u[3], (unsigned long long)u[4], (unsigned long long)u[5], (unsigned long long)u[6]);
+  }
+  if (&native_adreno_bo_memory) {
+    static const char f_bo[] BL_DC_STR =
+      "[bo memory] system=%u spans=%u refused=%u last=%x live_mib=%u peak_mib=%u kernel=%u import_spans=%u contig=%u contig_refused=%u freed_outside=%u\n";
+    DD_PUT(f_bo,
+           native_adreno_bo_memory[0], native_adreno_bo_memory[1], native_adreno_bo_memory[2], native_adreno_bo_memory[3],
+           native_adreno_bo_memory[4], native_adreno_bo_memory[5], native_adreno_bo_memory[6], native_adreno_bo_memory[7],
+           &native_adreno_bo_contig ? native_adreno_bo_contig[0] : 0, &native_adreno_bo_contig ? native_adreno_bo_contig[1] : 0,
+           &native_adreno_freed_outside ? native_adreno_freed_outside : 0);
+  }
+  if (&native_adreno_obs3_stats) {
+    static const char f_o3[] BL_DC_STR =
+      "[obs3 %s] sub=%llu/%llu/%llu inc=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu "
+      "skib=%llu/%llu/%llu/%llu ckib=%llu/%llu am=%llu ma=%llu mc=%llu pid=%llu skip=%llu/%llu scoped=%u sskip=%llu/%llu smode=%u\n";
+    static const char o3_tag[2][4] BL_DC_STR = {"all", "ws"};
+    const unsigned scoped = (&native_adreno_maint_scoped && native_adreno_maint_scoped != ~0u) ? native_adreno_maint_scoped : 0u;
+    const unsigned smode = (&native_adreno_impw_seed_skip && native_adreno_impw_seed_skip != ~0u) ? native_adreno_impw_seed_skip : 0u;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+      const volatile uint64_t *o = native_adreno_obs3_stats[slot];
+      if (!o[0]) continue;
+      DD_PUT(f_o3, o3_tag[slot],
+             (unsigned long long)o[0], (unsigned long long)o[1], (unsigned long long)o[2],
+             (unsigned long long)o[3], (unsigned long long)o[4], (unsigned long long)o[5],
+             (unsigned long long)o[6], (unsigned long long)o[7], (unsigned long long)o[8],
+             (unsigned long long)o[9], (unsigned long long)o[10], (unsigned long long)o[11],
+             (unsigned long long)o[12], (unsigned long long)o[13], (unsigned long long)o[14],
+             (unsigned long long)o[15], (unsigned long long)o[16], (unsigned long long)o[17],
+             (unsigned long long)o[18], (unsigned long long)o[19], (unsigned long long)o[20],
+             (unsigned long long)o[21], (unsigned long long)o[22], (unsigned long long)o[23], scoped,
+             (unsigned long long)o[24], (unsigned long long)o[25], smode);
+    }
+  }
+  if (&native_gpu_dcvs && native_gpu_dcvs[0]) {
+    static const char f_dcvs[] BL_DC_STR = "[gpu dcvs] level=%u changes=%u failed=%u busy=%u%% touch=%u wake=%u\n";
+    DD_PUT(f_dcvs, native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
+           native_gpu_dcvs[13], native_gpu_dcvs[14]);
+  }
+#pragma clang diagnostic pop
+  text[len] = 0;
+  const int error = SYSCTL_OUT(req, text, len);
+  IOFreeData(dobs, 40 * sizeof(uint64_t));
+  IOFreeData(text, DispDiagCap);
+  return error;
+}
+#undef DD_PUT
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_disp_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_disp_diag, "A",
+            "Live GopFramebuffer and Adreno740 telemetry snapshot");
 static uint8_t *shot_data[DiagShots];
 static uint32_t shot_time[DiagShots], shot_index[DiagShots], shot_w, shot_h, shot_taken, shot_first, shot_first_read, shots_kept;
 static void shot_tick(unsigned now) {
@@ -662,38 +844,47 @@ static void rings_build(void) {
   if (!rings_text) return;
   const char *args = PE_boot_args();
   const size_t alen = args ? strlen(args) : 0;
-  RT("# boot-args seen by the kernel: length %lu first32 [%.32s] last32 [%s]\n", (unsigned long)alen, args ? args : "", alen > 32 ? args + alen - 32 : (args ? args : ""));
-  RT("# autoreset: %s\n", boot_log_autoreset_text);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+  static const char f_args[] BL_DC_STR = "# boot-args seen by the kernel: length %lu first32 [%.32s] last32 [%s]\n";
+  RT(f_args, (unsigned long)alen, args ? args : "", alen > 32 ? args + alen - 32 : (args ? args : ""));
+  static const char f_auto[] BL_DC_STR = "# autoreset: %s\n";
+  RT(f_auto, boot_log_autoreset_text);
   if (&native_legacy_prepare_report) {
     char status[256];
     native_legacy_prepare_report(status, sizeof status);
-    RT("# display: %s; vsync ring allocated=%u recorded=%u\n", status,
+    static const char f_disp[] BL_DC_STR = "# display: %s; vsync ring allocated=%u recorded=%u\n";
+    RT(f_disp, status,
        (unsigned)(&native_legacy_vsync_ring && native_legacy_vsync_ring != NULL),
        &native_legacy_vsync_count ? native_legacy_vsync_count : 0);
   }
   if (&native_legacy_ring_count && &native_legacy_ring_cap && native_legacy_ring_cap) {
     const uint32_t n = native_legacy_ring_count;
-    RT("# swap ring: S <us> <event 1 validated 2 fence wait 3 fence passed 4 flip 5 latch 6 retire 7 copy offer 8 blank> <slot or -1> <validated depth> <fences out> <tag> (total %u)\n", n);
+    static const char f_swap[] BL_DC_STR = "# swap ring: S <us> <event 1 validated 2 fence wait 3 fence passed 4 flip 5 latch 6 retire 7 copy offer 8 blank> <slot or -1> <validated depth> <fences out> <tag> (total %u)\n";
+    RT(f_swap, n);
     const uint32_t cap = native_legacy_ring_cap;
     for (uint32_t i = n > cap ? n - cap : 0; i < n; ++i) {
       const uint64_t t = native_legacy_ring[i & (cap - 1)][0], v = native_legacy_ring[i & (cap - 1)][1];
       RT("S %llu %u %d %u %u %x\n", t, (unsigned)(v >> 56), (int)((v >> 48) & 0xff) - 1, (unsigned)((v >> 40) & 0xff), (unsigned)((v >> 24) & 0xff), (unsigned)(v & 0xffffff));
     }
     if (&native_legacy_snap_count && native_legacy_snap_count) {
-      RT("# swap snapshot: the 64 events before the first validation to flip over 100 ms\n");
+      static const char f_snap[] BL_DC_STR = "# swap snapshot: the 64 events before the first validation to flip over 100 ms\n";
+      RT(f_snap);
       for (unsigned i = 0; i < 64; ++i) {
         const uint64_t t = native_legacy_snap[i][0], v = native_legacy_snap[i][1];
         RT("N %llu %u %d %u %u %x\n", t, (unsigned)(v >> 56), (int)((v >> 48) & 0xff) - 1, (unsigned)((v >> 40) & 0xff), (unsigned)((v >> 24) & 0xff), (unsigned)(v & 0xffffff));
       }
     }
-    RT("# swap stats: validated %u kicks %u refused(transferred %u not ready %u no head %u latch in flight %u) fence waits %u copy %u blank %u flips %u latches %u retires %u slow(>100ms) %u longest %uus total %uus max depth %u\n",
+    static const char f_stat[] BL_DC_STR = "# swap stats: validated %u kicks %u refused(transferred %u not ready %u no head %u latch in flight %u) fence waits %u copy %u blank %u flips %u latches %u retires %u slow(>100ms) %u longest %uus total %uus max depth %u\n";
+    RT(f_stat,
        native_legacy_swapstat[0], native_legacy_swapstat[1], native_legacy_swapstat[2], native_legacy_swapstat[3], native_legacy_swapstat[4], native_legacy_swapstat[5],
        native_legacy_swapstat[6], native_legacy_swapstat[7], native_legacy_swapstat[8], native_legacy_swapstat[9], native_legacy_swapstat[10], native_legacy_swapstat[11],
        native_legacy_swapstat[12], native_legacy_swapstat[13], native_legacy_swapstat[14], native_legacy_swapstat[15]);
   }
   if (&native_adreno_tl_count && &native_adreno_tl_cap && native_adreno_tl_cap) {
     const uint32_t n = native_adreno_tl_count;
-    RT("# gpu timeline: T <fence> <buffers> <submit us> <cp start ticks> <cp end ticks> (19.2 MHz) <level at submit> <ring status 1 attached 2 stamps 4 page 8 acquired 16 read> <pid> <seen retired us> <ring> <priority+1> <gpu role> <ring the CP ran> <switch in flight> <restarts that replayed it> <replay us> (total %u; raw words, zero when the CP wrote nothing)\n", n);
+    static const char f_gput[] BL_DC_STR = "# gpu timeline: T <fence> <buffers> <submit us> <cp start ticks> <cp end ticks> (19.2 MHz) <level at submit> <ring status 1 attached 2 stamps 4 page 8 acquired 16 read> <pid> <seen retired us> <ring> <priority+1> <gpu role> <ring the CP ran> <switch in flight> <restarts that replayed it> <replay us> (total %u; raw words, zero when the CP wrote nothing)\n";
+    RT(f_gput, n);
     const uint32_t cap = native_adreno_tl_cap;
     for (uint32_t i = n > cap ? n - cap : 0; i < n; ++i) {
       const volatile uint64_t *r = native_adreno_tl[i & (cap - 1)];
@@ -703,7 +894,8 @@ static void rings_build(void) {
     }
   }
   if (&boot_client_target_count && boot_client_target_count) {
-    RT("# client sampler targets: C <pid> <shared cache slide hex> <main image address hex> <name> <first seen us> (samples %u, kernel.client.bin)\n", client_kept);
+    static const char f_clnt[] BL_DC_STR = "# client sampler targets: C <pid> <shared cache slide hex> <main image address hex> <name> <first seen us> (samples %u, kernel.client.bin)\n";
+    RT(f_clnt, client_kept);
     for (unsigned i = 0; i < boot_client_target_count && i < 32; ++i) {
       uint64_t seen = 0;
       absolutetime_to_nanoseconds(boot_client_targets[i].seen, &seen);
@@ -716,7 +908,8 @@ static void rings_build(void) {
     #define NOTE_PID(p_) do {const int p__ = (p_); unsigned k_ = 0; while (k_ < seen_n && seen[k_] != p__) ++k_; \
       if (k_ == seen_n && seen_n < 512 && p__ > 0) {seen[seen_n++] = p__; char nm_[32] = {0}; proc_name(p__, nm_, sizeof nm_); \
         if (!nm_[0] && &boot_ptime_name && boot_ptime_name(p__)) strlcpy(nm_, boot_ptime_name(p__), sizeof nm_); RT("N %d %s\n", p__, nm_);}} while (0)
-    RT("# pid names (allocation and CPU time rings): N <pid> <name>; kernel reference boot_diag_shot_tick=%llx (unslides unnest frames)\n",
+    static const char f_pidn[] BL_DC_STR = "# pid names (allocation and CPU time rings): N <pid> <name>; kernel reference boot_diag_shot_tick=%llx (unslides unnest frames)\n";
+    RT(f_pidn,
        (unsigned long long)(uintptr_t)&boot_diag_shot_tick);
     if (boalloc_kept) {const uint32_t kept = boalloc_kept > BoAllocRing ? BoAllocRing : boalloc_kept; for (uint32_t i = 0; i < kept; ++i) NOTE_PID(boalloc_ring[(boalloc_kept - kept + i) & (BoAllocRing - 1)].pid);}
     if (ptime_kept) {const uint32_t kept = ptime_kept > PtimeRing ? PtimeRing : ptime_kept; for (uint32_t i = 0; i < kept; ++i) NOTE_PID(boot_ptime_ring[(ptime_kept - kept + i) & (PtimeRing - 1)].pid);}
@@ -724,8 +917,10 @@ static void rings_build(void) {
   }
   if (&native_gop_wait_ring_count) {
     const uint32_t n = native_gop_wait_ring_count;
-    RT("# scanout waits that ended without a swap after 100 ms or more (the object waited on is the presenter's swap slot): W <us> <waited ms> <reason 0 deadline 1 interrupted 2 other> <pid> <swap offered> <delivered> <online> <requested ms> (total %u; reasons: deadline %u interrupted %u other %u woken with a swap %u)\n",
+    static const char f_wait[] BL_DC_STR = "# scanout waits that ended without a swap after 100 ms or more (the object waited on is the presenter's swap slot): W <us> <waited ms> <reason 0 deadline 1 interrupted 2 other> <pid> <swap offered> <delivered> <online> <requested ms> (total %u; reasons: deadline %u interrupted %u other %u woken with a swap %u)\n";
+    RT(f_wait,
        n, native_gop_wait_reasons[0], native_gop_wait_reasons[1], native_gop_wait_reasons[2], native_gop_wait_reasons[3]);
+#pragma clang diagnostic pop
     for (uint32_t i = n > 64 ? n - 64 : 0; i < n; ++i) {
       const volatile uint64_t *r = native_gop_wait_ring[i & 63];
       RT("W %llu %llu %u %u %u %u %u %u\n", r[0], (r[1] & 0xffffffffffffffull) / 1000000, (unsigned)(r[1] >> 56), (unsigned)(r[2] & 0xffffffffu), (unsigned)((r[2] >> 32) & 1),
@@ -759,6 +954,49 @@ uint64_t boot_diag_scan(uint64_t budget) {
       f->keep=1;used+=cost;++boot_diag_files;
     }
     return used;
+  }
+  phase1_display_size = 0;
+  phase1_e1_size = 0;
+  unsigned phase1 = 0, diag = 0, trace = 0;
+  PE_parse_boot_argn("phase1-obs", &phase1, sizeof phase1);
+  PE_parse_boot_argn("diag", &diag, sizeof diag);
+  PE_parse_boot_argn("gpu-trace", &trace, sizeof trace);
+  if (phase1 == 1 && &native_legacy_phase1_latch_snapshot) {
+    if (!phase1_display_data) phase1_display_data = IOMallocAligned(Phase1DisplayCapacity, PAGE_SIZE);
+    if (phase1_display_data) {
+      uint32_t n = native_legacy_phase1_latch_snapshot(phase1_display_data, Phase1DisplayCapacity);
+      if (n && used + 24 + strlen("kernel.phase1.display.bin") + n <= budget) {
+        phase1_display_size = n;
+        used += 24 + strlen("kernel.phase1.display.bin") + n;
+      } else if (n) {
+        note("phase1-display-budget", "kernel.phase1.display.bin", (int)n);
+      }
+    }
+  }
+  if (phase1 == 1 && &native_legacy_phase1_e1_snapshot) {
+    if (!phase1_e1_data) phase1_e1_data = IOMallocAligned(Phase1E1Capacity, PAGE_SIZE);
+    if (phase1_e1_data) {
+      uint32_t n = native_legacy_phase1_e1_snapshot(phase1_e1_data, Phase1E1Capacity);
+      if (n && used + 24 + strlen(phase1_e1_name) + n <= budget) {
+        phase1_e1_size = n;
+        used += 24 + strlen(phase1_e1_name) + n;
+      } else if (n) {
+        note(phase1_e1_note, phase1_e1_name, (int)n);
+      }
+    }
+  }
+  if (phase1 == 1 && diag != 1 && trace != 1) {
+    vfs_context_t ctx = vfs_context_kernel();
+    for (unsigned i = 0; i < sizeof bl_phase1_paths / sizeof bl_phase1_paths[0]; ++i)
+      add(bl_phase1_paths[i], sizeof diag_roots / sizeof diag_roots[0], ctx);
+    boot_diag_files = 0;
+    for (uint32_t i = 0; i < diag_count; ++i) {
+      struct diag_file *f = &diag_files[i];
+      uint64_t cost = 24 + strlen(f->path + 1) + f->size;
+      if (used + cost > budget) continue;
+      f->keep = 1; used += cost; ++boot_diag_files;
+    }
+    return (boot_diag_files || phase1_display_size || phase1_e1_size) ? used : 0;
   }
   latency_size=0;
   if(!latency_data)latency_data=IOMallocAligned(LatencyCapacity,PAGE_SIZE);
@@ -804,6 +1042,9 @@ uint64_t boot_diag_scan(uint64_t budget) {
     note("resource",dasd_model,error);
   }
   for(unsigned i=0;i<sizeof diag_roots/sizeof diag_roots[0];++i)scan(diag_roots[i],0,i,ctx);
+  if (phase1 == 1)
+    for (unsigned i = 0; i < sizeof bl_phase1_paths / sizeof bl_phase1_paths[0]; ++i)
+      add(bl_phase1_paths[i], sizeof diag_roots / sizeof diag_roots[0], ctx);
   qsort(diag_files,diag_count,sizeof diag_files[0],worth);
   unsigned crash_count[BlCrashProcessCount]={0};uint64_t crash_bytes=0;uint32_t files_kept=0;
   for(uint32_t i=0;i<diag_count;++i) {
@@ -887,7 +1128,7 @@ int boot_diag_stream(boot_diag_emit_t emit, void *arg) {
   if (!chunk) return -1;
   vfs_context_t ctx = vfs_context_kernel();
   int rc = emit("M2VCACH1", 8, arg);
-  const uint32_t root_len = 1, count = boot_diag_files + 1 + rings_keep + client_keep + touch_keep + !!path_trace + vsync_keep + cpufreq_keep + cpu_keep + boalloc_keep + ptime_keep + !!gpu_trace_size[0] + !!latency_size + shots_kept + !!cache_keep;
+  const uint32_t root_len = 1, count = boot_diag_files + 1 + rings_keep + client_keep + touch_keep + !!path_trace + vsync_keep + cpufreq_keep + cpu_keep + boalloc_keep + ptime_keep + !!gpu_trace_size[0] + !!latency_size + !!phase1_display_size + !!phase1_e1_size + shots_kept + !!cache_keep;
   if (!rc) rc = emit(&root_len, 4, arg);
   if (!rc) rc = emit("/", 1, arg);
   if (!rc) rc = emit(&count, 4, arg);
@@ -910,6 +1151,20 @@ int boot_diag_stream(boot_diag_emit_t emit, void *arg) {
     for(uint32_t at=0;at<latency_size && !rc;) {
       uint32_t n=latency_size-at;if(n>65536)n=65536;
       rc=emit((const char *)latency_data+at,n,arg);at+=n;
+    }
+  }
+  if (!rc && phase1_display_size) {
+    rc = put_head(emit, arg, "kernel.phase1.display.bin", 0100644, 0, 0, phase1_display_size);
+    for (uint32_t at = 0; at < phase1_display_size && !rc;) {
+      uint32_t n = phase1_display_size - at; if (n > 65536) n = 65536;
+      rc = emit((const char *)phase1_display_data + at, n, arg); at += n;
+    }
+  }
+  if (!rc && phase1_e1_size) {
+    rc = put_head(emit, arg, phase1_e1_name, 0100644, 0, 0, phase1_e1_size);
+    for (uint32_t at = 0; at < phase1_e1_size && !rc;) {
+      uint32_t n = phase1_e1_size - at; if (n > 65536) n = 65536;
+      rc = emit((const char *)phase1_e1_data + at, n, arg); at += n;
     }
   }
   if (!rc && rings_keep) {
@@ -1073,7 +1328,9 @@ int boot_diag_stream(boot_diag_emit_t emit, void *arg) {
     if (!f->keep) continue;
     rc = put_head(emit, arg, f->path + 1, f->mode, f->uid, f->gid, f->size);
     vnode_t vp = NULLVP;
-    int error = rc ? 0 : vnode_open(f->path, FREAD, 0, 0, &vp, ctx);
+    const int ring = bl_phase1_path(f->path);
+    int error = rc ? 0 : vnode_open(f->path, ring ? FREAD | O_NONBLOCK : FREAD, 0, ring ? VNODE_LOOKUP_NOFOLLOW_ANY : 0, &vp, ctx);
+    if (!error && vp && ring && vnode_vtype(vp) != VREG) {vnode_close(vp, FREAD, ctx); vp = NULLVP; error = EINVAL;}
     if (error) {note("open", f->path, error); ++boot_diag_errors; vp = NULLVP;}
     for (uint64_t at = 0; !rc && at < f->size;) {
       const uint32_t want = f->size - at < DiagChunk ? (uint32_t)(f->size - at) : DiagChunk;
