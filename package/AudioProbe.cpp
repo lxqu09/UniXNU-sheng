@@ -188,7 +188,9 @@ struct Audio {
     uint64_t ampProgress;
     uint64_t outputProgress, inputProgress, outputRetry, inputRetry;
 };
-Audio gAudio;
+// Allocated at runtime in sheng_audio_probe() (~20.7 KiB) to stay within macOS prelinked __DATA budget.
+Audio *gAudioStorage;
+#define gAudio (*gAudioStorage)
 
 // DSP thread: copy and wake, nothing else.
 void dspState(void *, int up) {
@@ -1766,11 +1768,11 @@ void audioThread(void *, wait_result_t) {
 
 // The plug-in's record of unanswered properties (ShengAudioDiag in the control page), for the log.
 extern "C" const ShengAudioDiag *sheng_audio_diag(void) {
-    return gAudio.ctl ? reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET) : nullptr;
+    return (gAudioStorage && gAudio.ctl) ? reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET) : nullptr;
 }
 
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
-    if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return nullptr;
+    if (!gAudioStorage || !__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return nullptr;
     IOBufferMemoryDescriptor *m = type == ShengAudioMemoryControl ? gAudio.control.get() : type == ShengAudioMemoryOutput ? gAudio.outRing.get() :
                                   type == ShengAudioMemoryInput ? gAudio.inRing.get() : nullptr;
     if (m) m->retain();
@@ -1780,7 +1782,7 @@ extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
 // [audio-requests]: the plug-in's last 16 requests, each ms since boot << 4 | selector, oldest first from [16] (the next slot).
 extern "C" {volatile uint64_t native_audio_requests[17];}
 extern "C" int sheng_audio_request(uint32_t selector) {
-    if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return -1;
+    if (!gAudioStorage || !__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return -1;
     const uint64_t slot = __atomic_fetch_add(&native_audio_requests[16], 1, __ATOMIC_RELAXED) % 16;
     native_audio_requests[slot] = nowMs() << 4 | (selector & 15);
     switch (selector) {
@@ -1797,6 +1799,8 @@ extern "C" int sheng_audio_request(uint32_t selector) {
 extern "C" void sheng_audio_probe(void) {
     unsigned mode = 0;
     if (!PE_parse_boot_argn("audio", &mode, sizeof mode) || !mode || mode > 15 || native_audio_stats[0]) return;
+    if (!gAudioStorage) gAudioStorage = static_cast<Audio *>(IOMallocType(Audio));
+    if (!gAudioStorage) {fail(2); return;}
     gAudio.mode = mode;
     gAudio.toneMs = (mode & 2) ? 1500 : 0;
     gAudio.atten = 30;
@@ -1806,9 +1810,8 @@ extern "C" void sheng_audio_probe(void) {
     if (!sheng_adsp_channel || !sheng_adsp_send) {fail(1); return;}
     gAudio.lock = IOLockAlloc();
     gAudio.ringLock = IOSimpleLockAlloc();
-    gAudio.ring = static_cast<Audio::RingSlot *>(IOMalloc(sizeof(Audio::RingSlot) * kRing));
+    gAudio.ring = static_cast<Audio::RingSlot *>(IOMallocZeroData(sizeof(Audio::RingSlot) * kRing));
     if (!gAudio.lock || !gAudio.ringLock || !gAudio.ring) {fail(2); return;}
-    memset(gAudio.ring, 0, sizeof(Audio::RingSlot) * kRing);
     thread_t thread;
     if (kernel_thread_start(audioThread, nullptr, &thread) != KERN_SUCCESS) {fail(3); return;}
     thread_deallocate(thread);
