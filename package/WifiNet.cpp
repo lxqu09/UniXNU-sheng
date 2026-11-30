@@ -230,7 +230,7 @@ int drain_disconnect() {
   // Do not replace its one-slot DISCONNECT request with CONNECT before teardown.
   for (unsigned waited = 0; waited < 2000; waited += 10) {
     nw_wifi_status current; nw_wifi_status_get(&current);
-    if (current.state < NW_STA_AUTH) return 0;
+    if (current.state < NW_STA_AUTH) { gLinkSuppressed = false; return 0; }
     IOSleep(10);
   }
   log(4, "wifi-net: disconnect did not drain within 2000 ms");
@@ -238,6 +238,7 @@ int drain_disconnect() {
 }
 void visible_status(nw_wifi_status &st) {
   nw_wifi_status_get(&st);
+  if (gPower && gLinkSuppressed && st.state < NW_STA_AUTH) gLinkSuppressed = false;
   if (!gPower || gLinkSuppressed) {
     st.state = NW_STA_IDLE; st.ssid_len = 0; memset(st.ssid, 0, sizeof st.ssid);
     memset(st.bssid, 0, sizeof st.bssid); st.freq_mhz = 0; st.signal_dbm = 0;
@@ -390,7 +391,15 @@ void flush_rx() {
     gRxTime.input += rx_now() - began;
     gRxBatches++; if (count > gRxLargestBatch) gRxLargestBatch = count;
     gRxBatchSizes[count >= 64 ? 6 : count >= 32 ? 5 : count >= 16 ? 4 : count >= 8 ? 3 : count >= 4 ? 2 : count >= 2 ? 1 : 0]++;
-    if (error) { gRxErrors += count; gRxLastError = error; } else gRxFrames += count;
+    if (error) { gRxErrors += count; gRxLastError = error; }
+    else {
+#if SHENG_WIFI_ETHERNET
+      // IOEthernetInterface attaches a host-only Skywalk compat nexus (IFCAP_SKYWALK set without nx_netif_compat_receive), so
+      // dlil_input_sync skips dlil_input_stats_sync and leaves ifi_ipackets at 0 unless incremented here like if_output.
+      ifnet_stat_increment_in(gIf, count, bytes, 0);
+#endif
+      gRxFrames += count;
+    }
   }
   // The spare packets of a refill (at most 15) wait for the next batch instead of being freed and allocated again around every
   // batch of a few frames. They are parked where the traffic thread finds them: it frees them when a second passes without a batch.
@@ -587,6 +596,7 @@ int apple80211(bool set, apple80211req &rq) {
       if (gLinkSuppressed) {
         nw_wifi_status current; nw_wifi_status_get(&current);
         if (current.state >= NW_STA_AUTH) return EBUSY; // preserve pending teardown
+        gLinkSuppressed = false;
       }
       // The channels asked for go with it (WifiScan.h sheng_wifi_scan_frequencies): every band took longer than the scan is waited for.
       uint32_t ssidLength = 0, scanType = 0, frequencies = 0, mhz[SHENG_WIFI_SCAN_FREQUENCIES]; const uint8_t *ssid = nullptr;
@@ -600,10 +610,10 @@ int apple80211(bool set, apple80211req &rq) {
         // Names the networks (WifiScan.h): what airportd sends for a saved network it counts as hidden. The names stay in out.raw,
         // behind the channels read.
         const uint32_t copied = SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
-        static_assert(0x600 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
-                      0x600 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
+        static_assert(0x900 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
+                      0x900 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
         if (copy_in(rq, out.raw, copied)) return EFAULT;
-        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x600);
+        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x900);
         const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
         const int bad = sheng_wifi_scan_multiple_parse(out.raw, held, names);
         if (!bad) frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT, SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz);

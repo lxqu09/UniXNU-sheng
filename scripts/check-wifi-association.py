@@ -238,8 +238,11 @@ int main() {
     visible_status(visible); assert(visible.state == NW_STA_IDLE);
     assert(associate(rq) == 0 && calls == queued + 1 && !gLinkSuppressed); // drain, then rejoin
     physical.state = NW_STA_UP; on_connect_done(NW_RES_OK);
-    sent.clear(); disconnect_user(); assert(!(if_flags & IFF_RUNNING) && sent.size() == 4);
-    gLinkSuppressed = false; sent.clear(); on_link_lost(16);
+    sent.clear(); disconnect_user(); assert(!(if_flags & IFF_RUNNING) && sent.size() == 4 && gLinkSuppressed);
+    // Once asynchronous teardown reaches < NW_STA_AUTH, gLinkSuppressed clears without waiting for kAssociate.
+    IOSleep(10); assert(physical.state == NW_STA_IDLE);
+    visible_status(visible); assert(visible.state == NW_STA_IDLE && !gLinkSuppressed);
+    sent.clear(); on_link_lost(16);
     assert(sent.size() == 4 && sent[1].data[32] == 1 && gAssocResult == 2);
     memcpy(&result, sent[1].data.data() + 36, 4); assert(result == 16);
     uint32_t authentication[4] = {}; apple80211req ar = {sizeof authentication, reinterpret_cast<user_addr_t>(authentication)};

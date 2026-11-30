@@ -40,10 +40,18 @@ static uint64_t ticks;
 static uint64_t rx_now() { return gRxProfile ? ++ticks : 0; }
 static unsigned noted, noted_bytes, ordered;
 static unsigned live, input_calls, reported_packets, reported_bytes;
+static unsigned stat_inc_calls, stat_inc_packets, stat_inc_bytes;
 static bool fail_allocation; static int input_error;
 static std::vector<std::vector<uint8_t>> delivered;
 enum { MBUF_DONTWAIT = 1 };
+#define SHENG_WIFI_ETHERNET 1
+static int sheng_ethernet_ifnet() { return gIf; }
 struct ifnet_stat_increment_param { uint32_t packets_in{}, bytes_in{}; };
+static int ifnet_stat_increment_in(int, uint32_t packets_in, uint32_t bytes_in, uint32_t errors_in) {
+  assert(!errors_in);
+  stat_inc_calls++; stat_inc_packets += packets_in; stat_inc_bytes += bytes_in;
+  return 0;
+}
 static void note_frame(const uint8_t *, size_t n, bool) { noted++; noted_bytes += n; }
 static void note_order(const uint8_t *, size_t) { ordered++; }
 static void mbuf_freem(mbuf_t m) {
@@ -107,6 +115,7 @@ int main() {
   for (unsigned i = 0; i < 32; i++) on_rx(a.data(), a.size());
   assert(!input_calls && gRxPendingPackets == 32 && gRxBulkAllocations == 2); flush_rx();
   assert(input_calls == 1 && reported_packets == 32 && gRxFrames == 32 && !live && !gRxSpare && !gRxSpareParked);
+  assert(stat_inc_calls == 1 && stat_inc_packets == 32 && stat_inc_bytes == 32 * 1500);
   assert(noted == 32 && noted_bytes == 32 * 1500 && ordered == 32 && gRxBatchSizes[5] == 1);
   assert(gRxTime.alloc == 32 && gRxTime.copy == 32 && gRxTime.input == 1);
   for (const auto &packet : delivered) assert(packet == a);
