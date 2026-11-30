@@ -153,7 +153,9 @@ struct Audio {
     ShengAdspChannel *channel;
     IOLock *lock;
     IOSimpleLock *ringLock;
-    struct {uint32_t length; uint8_t data[kMessage];} ring[kRing];
+    // Allocated at runtime in sheng_audio_probe() (~24.6 KiB) to stay within macOS prelinked __DATA budget.
+    struct RingSlot {uint32_t length; uint8_t data[kMessage];};
+    RingSlot *ring;
     uint32_t ringHead, ringCount, token, handle, captureHandle, rxRejected, rxOverflow;
     volatile uint32_t up;
     uint32_t toneMs, atten, mode;
@@ -197,7 +199,7 @@ void dspReceive(void *, const uint8_t *data, uint32_t length) {
     IOSimpleLockLock(gAudio.ringLock);
     if (!data || length < GPR_HEADER_BYTES || length > kMessage) {
         __atomic_fetch_add(&gAudio.rxRejected, 1u, __ATOMIC_RELAXED);
-    } else if (gAudio.ringCount < kRing) {
+    } else if (gAudio.ring && gAudio.ringCount < kRing) {
         auto &slot = gAudio.ring[(gAudio.ringHead + gAudio.ringCount) % kRing];
         slot.length = length;
         memcpy(slot.data, data, length);
@@ -215,7 +217,7 @@ bool nextAnswer(ArAnswer &a, uint32_t ms) {
         uint8_t data[kMessage];
         uint32_t length = 0;
         IOSimpleLockLock(gAudio.ringLock);
-        if (gAudio.ringCount) {
+        if (gAudio.ring && gAudio.ringCount) {
             auto &slot = gAudio.ring[gAudio.ringHead];
             length = slot.length;
             memcpy(data, slot.data, length);
@@ -1804,7 +1806,9 @@ extern "C" void sheng_audio_probe(void) {
     if (!sheng_adsp_channel || !sheng_adsp_send) {fail(1); return;}
     gAudio.lock = IOLockAlloc();
     gAudio.ringLock = IOSimpleLockAlloc();
-    if (!gAudio.lock || !gAudio.ringLock) {fail(2); return;}
+    gAudio.ring = static_cast<Audio::RingSlot *>(IOMalloc(sizeof(Audio::RingSlot) * kRing));
+    if (!gAudio.lock || !gAudio.ringLock || !gAudio.ring) {fail(2); return;}
+    memset(gAudio.ring, 0, sizeof(Audio::RingSlot) * kRing);
     thread_t thread;
     if (kernel_thread_start(audioThread, nullptr, &thread) != KERN_SUCCESS) {fail(3); return;}
     thread_deallocate(thread);
