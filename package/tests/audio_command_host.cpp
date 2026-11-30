@@ -23,7 +23,9 @@ static void clock_interval_to_deadline(uint32_t ms, int, uint64_t *deadline) { *
 static void IOLockSleepDeadline(void *, void *, uint64_t deadline, int) { clockMs = deadline; }
 static struct {
     void *lock, *ringLock, *channel;
-    struct { uint32_t length; uint8_t data[kMessage]; } ring[kRing];
+    struct RingSlot { uint32_t length; uint8_t data[kMessage]; };
+    RingSlot ringStorage[kRing];
+    RingSlot *ring;
     uint32_t ringHead, ringCount, token, handle, rxRejected, rxOverflow, serving;
     struct {uint32_t endpoint;} playback, capture;
 } gAudio;
@@ -49,6 +51,7 @@ static int sheng_adsp_send(void *, const void *data, uint32_t size) {
 }
 static void reset() {
     std::memset(&gAudio, 0, sizeof gAudio);
+    gAudio.ring = gAudio.ringStorage;
     std::memset(native_audio_stats, 0, sizeof native_audio_stats);
     std::memset(native_mic_stats, 0, sizeof native_mic_stats);
     native_audio_passed = 0; clockMs = 0; sendResult = 0; sendCount = 0; failedStage = 0;
