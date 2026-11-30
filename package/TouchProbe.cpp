@@ -25,6 +25,7 @@ extern "C" {
 #include "NvtTouchCore.h"
 #include "TouchBoard.h"
 #include "TouchLid.h"
+#include "TouchDoze.h"
 #include "TouchTrace.h"
 #include "TouchDiagExport.h"
 #include "SmmuBypass.h"
@@ -927,9 +928,10 @@ static void touchThread(void *, wait_result_t) {
         unsigned pollOnly = 0;
         PE_parse_boot_argn("touch-poll", &pollOnly, sizeof pollOnly);
         initPathTrace();
-        uint64_t dozeAfter = 0, lastContact = mach_absolute_time(), lastWake = lastContact;
+        uint64_t dozeAfter = 0;
+        const uint64_t dozeStart = mach_absolute_time();
+        struct touch_doze_state doze = {dozeStart, dozeStart, false};
         nanoseconds_to_absolutetime(3000000000ull, &dozeAfter);
-        bool dozeAsked = false;
         uint64_t lastDozeAsk = 0;
         const bool irqArmed = !pollOnly && armTouchIrq(*s);
         armSpiEngineIrq(*s);
@@ -1045,7 +1047,7 @@ static void touchThread(void *, wait_result_t) {
                 native_touch_loop_step = 7;
                 native_touch_frames = native_touch_frames + 1;
                 if (__atomic_load_n(&native_touch_snapshot_request, __ATOMIC_ACQUIRE)) takeDiagSnapshot(*s->core, matrix, type, n);
-                if (n > 0 || gScriptedDown) {lastContact = mach_absolute_time(); dozeAsked = false;}
+                if (n > 0 || gScriptedDown) touch_doze_contact(&doze, mach_absolute_time());
                 if (n > 0 || (n == 0 && !gScriptedDown)) {
                     native_touch_contacts = static_cast<uint32_t>(n);
                     if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}
@@ -1084,22 +1086,23 @@ static void touchThread(void *, wait_result_t) {
                 // After every wake, whatever it announced. A wake after a silence is the controller coming out of doze: the three
                 // seconds count from there, so the frames before the finger's first one do not send it back.
                 const uint64_t now = mach_absolute_time();
-                if (now - lastWake >= dozeAfter) {lastContact = now; dozeAsked = false;}
-                lastWake = now;
-                if (dozeAsked) {
+                const auto action = touch_doze_wake(&doze, now, dozeAfter, gScriptedDown);
+                if (action == TouchDozeWake) {
                     native_touch_doze[2] = native_touch_doze[2] + 1;
-                } else if (now - lastContact >= dozeAfter && !gScriptedDown) {
-                    dozeAsked = true;
+                } else if (action == TouchDozeAttempt) {
                     lastDozeAsk = now;
                     native_touch_doze[0] = native_touch_doze[0] + 1; native_touch_doze[2] = 0;
-                    if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
+                    const bool success = nvt_set_custom_cmd(&s->chip, 0x01, 0x02) == 0;
+                    touch_doze_result(&doze, now, success);
+                    if (!success) native_touch_doze[1] = native_touch_doze[1] + 1;
                 }
                 // Closed-lid and panel-off frames are never processed, so rate-limit doze retries while the controller streams.
                 if (lidFeed.lifted && now - lastDozeAsk >= dozeAfter) {
-                    dozeAsked = true;
                     lastDozeAsk = now;
                     native_touch_doze[0] = native_touch_doze[0] + 1;
-                    if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
+                    const bool success = nvt_set_custom_cmd(&s->chip, 0x01, 0x02) == 0;
+                    touch_doze_result(&doze, now, success);
+                    if (!success) native_touch_doze[1] = native_touch_doze[1] + 1;
                 }
             }
             if (!irqArmed) IOSleep(pollOnly ? 2 : 10);   // fallback / diagnosis only
