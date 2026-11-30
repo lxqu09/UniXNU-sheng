@@ -167,7 +167,7 @@ diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -446,6 +446,8 @@
+@@ -446,7 +446,9 @@
  
  #define KTRC KDBG_RELEASE
  
