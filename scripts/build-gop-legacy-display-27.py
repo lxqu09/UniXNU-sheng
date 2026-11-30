@@ -916,6 +916,7 @@ sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'driv
            ROOT / 'scripts' / ABI_PATH.name, keystore_source, KITS / 'AksDiagExport.h',
            ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
            ROOT / f'scripts/hid-device-{BUILD}.json', hid_probe]
+sources += [KITS / name for name in ('CpuFreqProbe.cpp', 'CpuFreqSnapshot.h')]
 sources += [KITS / name for name in ('BluetoothProbe.cpp', 'BluetoothFirmware.h', 'BluetoothHciTrace.h', 'WcnPower.h')]
 sources += [KITS / name for name in ('AudioProbe.cpp', 'ShengAudioReach.c', 'ShengAudioReach.h', 'ShengGpr.c', 'ShengGpr.h',
             'ShengAudioStream.h', 'ShengAudioOob.h', 'ShengCs35l43.c', 'ShengCs35l43.h',
