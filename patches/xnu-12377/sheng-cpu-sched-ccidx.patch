@@ -1,7 +1,7 @@
 diff --git a/osfmk/arm/cpuid_internal.h b/osfmk/arm/cpuid_internal.h
 --- a/osfmk/arm/cpuid_internal.h
 +++ b/osfmk/arm/cpuid_internal.h
-@@ -40,7 +40,7 @@
+@@ -40,7 +40,7 @@ arm_mvfp_info_t *machine_arm_mvfp_info(void);
  
  uint32_t machine_read_midr(void);
  uint32_t machine_read_clidr(void);
@@ -13,7 +13,7 @@ diff --git a/osfmk/arm/cpuid_internal.h b/osfmk/arm/cpuid_internal.h
 diff --git a/osfmk/arm/machine_cpuid.c b/osfmk/arm/machine_cpuid.c
 --- a/osfmk/arm/machine_cpuid.c
 +++ b/osfmk/arm/machine_cpuid.c
-@@ -52,13 +52,13 @@
+@@ -52,13 +52,13 @@ machine_read_clidr(void)
  	return (uint32_t)clidr;
  }
  
@@ -32,7 +32,7 @@ diff --git a/osfmk/arm/machine_cpuid.c b/osfmk/arm/machine_cpuid.c
 diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
 --- a/osfmk/arm/cpuid.c
 +++ b/osfmk/arm/cpuid.c
-@@ -73,6 +73,46 @@
+@@ -73,6 +73,46 @@ typedef union {
  	uint32_t           value;
  } arm_cache_ccsidr_info_t;
  
@@ -79,7 +79,7 @@ diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
  /* Statics */
  
  static SECURITY_READ_ONLY_LATE(arm_cpu_info_t) cpuid_cpu_info;
-@@ -441,14 +481,19 @@
+@@ -441,14 +481,19 @@ do_cacheid(void)
  		cpuid_cache_info_boot_cpu = cpuid_cache_info_p;
  	}
  
@@ -101,7 +101,7 @@ diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
  	case 0x1:
  		cpuid_cache_info_p->c_type = CACHE_WRITE_ALLOCATION;
  		break;
-@@ -465,14 +510,14 @@
+@@ -465,14 +510,14 @@ do_cacheid(void)
  		cpuid_cache_info_p->c_type = CACHE_UNKNOWN;
  	}
  
@@ -120,26 +120,25 @@ diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
  
  
  	if ((arm_cache_clidr_info.bits.Ctype3 == 0x4) ||
-@@ -485,11 +530,13 @@
+@@ -485,11 +530,13 @@ do_cacheid(void)
  			/* Select L2 data cache */
  			machine_write_csselr(CSSELR_L2, CSSELR_DATA_UNIFIED);
  		}
 -		arm_cache_ccsidr_info.value = machine_read_ccsidr();
--
--		cpuid_cache_info_p->c_linesz = 4 * (1 << (arm_cache_ccsidr_info.bits.LineSize + 2));
--		cpuid_cache_info_p->c_assoc = (arm_cache_ccsidr_info.bits.Assoc + 1);
--		cpuid_cache_info_p->c_l2size = (arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
 +		ccsidr_raw = machine_read_ccsidr();
 +		arm_cache_ccsidr_info.value = (uint32_t)ccsidr_raw;
 +		cpuid_decode_ccsidr(ccsidr_raw, has_ccidx, &c_linesz, &c_assoc, &c_numsets, NULL);
-+
+ 
+-		cpuid_cache_info_p->c_linesz = 4 * (1 << (arm_cache_ccsidr_info.bits.LineSize + 2));
+-		cpuid_cache_info_p->c_assoc = (arm_cache_ccsidr_info.bits.Assoc + 1);
+-		cpuid_cache_info_p->c_l2size = (arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
 +		cpuid_cache_info_p->c_linesz = c_linesz;
 +		cpuid_cache_info_p->c_assoc = c_assoc;
 +		cpuid_cache_info_p->c_l2size = c_numsets * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
  		cpuid_cache_info_p->c_inner_cache_size = cpuid_cache_info_p->c_dsize;
  		cpuid_cache_info_p->c_bulksize_op = cpuid_cache_info_p->c_l2size;
  
-@@ -507,7 +554,7 @@
+@@ -507,7 +554,7 @@ do_cacheid(void)
  		 * TODO: Are there any special considerations for our unusual
  		 * cache geometries (3MB)?
  		 */
@@ -148,7 +147,7 @@ diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
  		kprintf(" vm_cache_geometry_colors: %d\n", vm_cache_geometry_colors);
  	} else {
  		cpuid_cache_info_p->c_l2size = 0;
-@@ -518,11 +565,11 @@
+@@ -518,11 +565,11 @@ do_cacheid(void)
  
  	if (cpuid_cache_info_p->c_unified == 0) {
  		machine_write_csselr(CSSELR_L1, CSSELR_INSTR);
@@ -167,7 +166,7 @@ diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -446,7 +446,9 @@
+@@ -446,6 +446,8 @@ pset_type_to_name_char(pset_type_t pset_type);
  
  #define KTRC KDBG_RELEASE
  
@@ -176,8 +175,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  __startup_func
  static void
  sched_init(void)
- {
-@@ -530,6 +532,7 @@
+@@ -530,6 +532,7 @@ sched_init(void)
  	if (PE_parse_boot_argn("direct_handoff", &direct_handoff, sizeof(direct_handoff))) {
  		allow_direct_handoff = direct_handoff;
  	}
@@ -185,7 +183,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  
  #if DEVELOPMENT || DEBUG
  	if (PE_parse_boot_argn("enable_skstsct", &enable_task_set_cluster_type, sizeof(enable_task_set_cluster_type))) {
-@@ -2103,11 +2106,8 @@
+@@ -2103,11 +2106,8 @@ sched_vm_group_maintenance(void)
  	simple_unlock(&sched_vm_group_list_lock);
  }
  
@@ -198,7 +196,22 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  
  int sched_avoid_cpu0 = SCHED_AVOID_CPU0;
  int sched_backup_cpu_timeout_count = 5; /* The maximum number of 10us delays to wait before using a backup cpu */
-@@ -5097,6 +5097,37 @@
+@@ -4767,7 +4767,14 @@ choose_processor_smt(
+ 				 */
+ 				if (thread->sched_pri >= BASEPRI_RTQUEUES) {
+ 					if (processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
++#if __AMP__
++						uint64_t rt_idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
++						if (!(pset->pset_type == PSET_AMP_P && processor->cpu_id != 7 && bit_test(rt_idle_map, 7))) {
++							return processor;
++						}
++#else
+ 						return processor;
++#endif /* __AMP__ */
+ 					}
+ 					processor = PROCESSOR_NULL;
+ 				}
+@@ -5097,6 +5104,37 @@ choose_processor_smt(
   *	The thread must be locked.  The pset must be locked,
   *	and the resulting pset is locked on return.
   */
@@ -236,7 +249,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  processor_t
  choose_processor(
  	processor_set_t         starting_pset,
-@@ -5143,7 +5174,18 @@
+@@ -5143,7 +5181,18 @@ choose_processor(
  					 * If the rotation bitmask to force a migration is set for this core and there's an idle core that
  					 * that needn't be avoided, don't continue running on the same core.
  					 */
@@ -256,7 +269,48 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  						return processor;
  					}
  				}
-@@ -5248,7 +5290,14 @@
+@@ -5219,9 +5268,17 @@ choose_processor(
+ 		/*
+ 		 * Look at the preferred cores first.
+ 		 */
+-		int cpuid = lsb_next(preferred_idle_map, pset->cpu_preferred_last_chosen);
+-		if (cpuid < 0) {
+-			cpuid = lsb_first(preferred_idle_map);
++		int cpuid;
++#if __AMP__
++		if (pset->pset_type == PSET_AMP_P) {
++			cpuid = sheng_pick_p_cpu(preferred_idle_map, thread->sched_pri >= BASEPRI_FOREGROUND);
++		} else
++#endif /* __AMP__ */
++		{
++			cpuid = lsb_next(preferred_idle_map, pset->cpu_preferred_last_chosen);
++			if (cpuid < 0) {
++				cpuid = lsb_first(preferred_idle_map);
++			}
+ 		}
+ 		if (cpuid >= 0) {
+ 			processor = processor_array[cpuid];
+@@ -5234,9 +5291,16 @@ choose_processor(
+ 		 */
+ 		if (pset->perfcontrol_cpu_migration_bitmask != 0) {
+ 			uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
+-			cpuid = lsb_next(non_avoided_idle_map, pset->cpu_preferred_last_chosen);
+-			if (cpuid < 0) {
+-				cpuid = lsb_first(non_avoided_idle_map);
++#if __AMP__
++			if (pset->pset_type == PSET_AMP_P) {
++				cpuid = sheng_pick_p_cpu(non_avoided_idle_map, thread->sched_pri >= BASEPRI_FOREGROUND);
++			} else
++#endif /* __AMP__ */
++			{
++				cpuid = lsb_next(non_avoided_idle_map, pset->cpu_preferred_last_chosen);
++				if (cpuid < 0) {
++					cpuid = lsb_first(non_avoided_idle_map);
++				}
+ 			}
+ 			if (cpuid >= 0) {
+ 				processor = processor_array[cpuid];
+@@ -5248,7 +5312,14 @@ choose_processor(
  		/*
  		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
  		 */
@@ -272,7 +326,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			return processor;
-@@ -9471,11 +9520,9 @@
+@@ -9471,11 +9542,9 @@ bool
  processor_is_fast_track_candidate_for_realtime_thread(processor_set_t pset, processor_t processor)
  {
  	int cpuid = processor->cpu_id;
@@ -287,7 +341,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 diff --git a/osfmk/kern/sched_rt.c b/osfmk/kern/sched_rt.c
 --- a/osfmk/kern/sched_rt.c
 +++ b/osfmk/kern/sched_rt.c
-@@ -1073,6 +1073,25 @@
+@@ -1073,6 +1073,25 @@ skip_secondaries:
  	return PROCESSOR_NULL;
  }
  #else /* !CONFIG_SCHED_SMT*/
@@ -313,15 +367,14 @@ diff --git a/osfmk/kern/sched_rt.c b/osfmk/kern/sched_rt.c
  /* pset is locked */
  processor_t
  pset_choose_processor_for_realtime_thread(processor_set_t pset, processor_t skip_processor, bool skip_spills)
-@@ -1084,8 +1103,15 @@
+@@ -1084,8 +1103,15 @@ pset_choose_processor_for_realtime_thread(processor_set_t pset, processor_t skip
  	if (skip_spills) {
  		cpu_map &= ~pset->rt_pending_spill_cpu_mask;
  	}
--
 +	if (sched_avoid_cpu0 && bit_test(cpu_map, 0) && (cpu_map & ~1ULL) != 0) {
 +		bit_clear(cpu_map, 0);
 +	}
-+
+ 
 +#if __AMP__
 +	int rotid = (pset->pset_type == PSET_AMP_P) ? sheng_rt_pick_p_cpu(cpu_map) : lsb_first(cpu_map);
 +#else
@@ -330,7 +383,7 @@ diff --git a/osfmk/kern/sched_rt.c b/osfmk/kern/sched_rt.c
  	if (rotid >= 0) {
  		return processor_array[rotid];
  	}
-@@ -1099,8 +1125,15 @@
+@@ -1099,8 +1125,15 @@ pset_choose_processor_for_realtime_thread(processor_set_t pset, processor_t skip
  	cpumap_t non_realtime_map = pset_available_cpumap(pset) & ~pset->realtime_map;
  	if (bit_count(non_realtime_map) > rt_runq_count(pset)) {
  		cpu_map = non_realtime_map;

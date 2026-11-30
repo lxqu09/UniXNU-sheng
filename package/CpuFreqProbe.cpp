@@ -184,7 +184,7 @@ struct Levels {
 };
 Levels gLevels[3];
 uint32_t gFloorKHz;
-unsigned gBoostMs, gFrameMs, gFramePct, gFramePctP;
+unsigned gBoostMs, gFrameMs, gFramePct, gFramePctP, gFramePctPrime;
 bool gHidBoost = true;
 
 void buildLevels(unsigned d) {
@@ -325,7 +325,7 @@ void governorThread(void *, wait_result_t) {
                 }
             }
             if (framing) {
-                const unsigned framePct = d > 0 ? gFramePctP : gFramePct;
+                const unsigned framePct = d == 2 ? gFramePctPrime : (d > 0 ? gFramePctP : gFramePct);
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[l.count - 1] * framePct) ++want;
             }
             if (d > 0) {
@@ -384,7 +384,7 @@ extern "C" void sheng_cpufreq_poll(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 1000, frameMs = 300, framePct = 60, framePctP = 80, hidBoost = 1;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 1000, frameMs = 300, framePct = 60, framePctP = 80, framePctPrime = 100, hidBoost = 1;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));
@@ -395,9 +395,11 @@ extern "C" void sheng_cpufreq_probe(void) {
     gBoostMs = boostMs;
     PE_parse_boot_argn("cpufreq-frame-pct", &framePct, sizeof(framePct));
     PE_parse_boot_argn("cpufreq-frame-p-pct", &framePctP, sizeof(framePctP));
+    PE_parse_boot_argn("cpufreq-frame-x3-pct", &framePctPrime, sizeof(framePctPrime));
     gFrameMs = frameMs;
     gFramePct = framePct > 100 ? 100 : framePct;
     gFramePctP = framePctP > 100 ? 100 : framePctP;
+    gFramePctPrime = framePctPrime > 100 ? 100 : framePctPrime;
     gFloorKHz = minMHz * 1000;
     if (!mode || gLock) return;
     gLock = IOLockAlloc();
