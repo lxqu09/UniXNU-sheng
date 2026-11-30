@@ -196,22 +196,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  
  int sched_avoid_cpu0 = SCHED_AVOID_CPU0;
  int sched_backup_cpu_timeout_count = 5; /* The maximum number of 10us delays to wait before using a backup cpu */
-@@ -4767,7 +4767,14 @@ choose_processor_smt(
- 				 */
- 				if (thread->sched_pri >= BASEPRI_RTQUEUES) {
- 					if (processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
-+#if __AMP__
-+						uint64_t rt_idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
-+						if (!(pset->pset_type == PSET_AMP_P && processor->cpu_id != 7 && bit_test(rt_idle_map, 7))) {
-+							return processor;
-+						}
-+#else
- 						return processor;
-+#endif /* __AMP__ */
- 					}
- 					processor = PROCESSOR_NULL;
- 				}
-@@ -5097,6 +5104,37 @@ choose_processor_smt(
+@@ -5097,6 +5097,37 @@ choose_processor_smt(
   *	The thread must be locked.  The pset must be locked,
   *	and the resulting pset is locked on return.
   */
@@ -249,7 +234,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  processor_t
  choose_processor(
  	processor_set_t         starting_pset,
-@@ -5143,7 +5181,18 @@ choose_processor(
+@@ -5143,7 +5174,18 @@ choose_processor(
  					 * If the rotation bitmask to force a migration is set for this core and there's an idle core that
  					 * that needn't be avoided, don't continue running on the same core.
  					 */
@@ -268,6 +253,21 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +					if (keep_hint) {
  						return processor;
  					}
+ 				}
+@@ -5158,7 +5200,14 @@ choose_processor(
+ 				 */
+ 				if (thread->sched_pri >= BASEPRI_RTQUEUES) {
+ 					if (processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
++#if __AMP__
++						uint64_t rt_idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
++						if (!(pset->pset_type == PSET_AMP_P && processor->cpu_id != 7 && bit_test(rt_idle_map, 7))) {
++							return processor;
++						}
++#else
+ 						return processor;
++#endif /* __AMP__ */
+ 					}
+ 					processor = PROCESSOR_NULL;
  				}
 @@ -5219,9 +5268,17 @@ choose_processor(
  		/*
