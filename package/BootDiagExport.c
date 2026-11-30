@@ -643,7 +643,7 @@ extern volatile uint32_t native_legacy_scan_return[3] __attribute__((weak_import
 extern volatile uint64_t native_legacy_e1_stats[16] __attribute__((weak_import));
 extern volatile uint64_t native_legacy_c2_stats[8] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_submit_us[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_bo_memory[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_bo_contig[2] __attribute__((weak_import));
@@ -747,7 +747,7 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     static const char f_mi[] BL_DC_STR = " %u:%u/%u/%u";
     static const char f_nl[] BL_DC_STR = "\n";
     DD_PUT(f_mh);
-    for (unsigned m = 0; m < 20; ++m) {
+    for (unsigned m = 0; m < 22; ++m) {
       DD_PUT(f_mi, m, native_adreno_method_stats[m][0], native_adreno_method_stats[m][1], native_adreno_method_stats[m][3]);
     }
     DD_PUT(f_nl);
