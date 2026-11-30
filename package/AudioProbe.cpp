@@ -183,7 +183,7 @@ struct Audio {
     bool priming, stockDapEnabled, outputMapUncertain, inputMapUncertain;
     bool micHardwareReady;
     uint32_t micGraphMask, inputRecoveryAttempts;
-    Cs35HaloRuntime ampRuntime[CS35_AMPS];
+    Cs35HaloRuntime *ampRuntime;
     uint32_t recoveryAttempts;
     uint64_t ampProgress;
     uint64_t outputProgress, inputProgress, outputRetry, inputRetry;
@@ -1294,7 +1294,7 @@ bool resetStockAmps() {
         if (!n || !runProgram(amp, steps, n, run) || !run.reads[0] || run.reads[0] == UINT32_MAX ||
             run.reads[0] != native_audio_amps[amp][0] || run.reads[1] != native_audio_amps[amp][1]) return false;
     }
-    memset(gAudio.ampRuntime, 0, sizeof gAudio.ampRuntime);
+    memset(gAudio.ampRuntime, 0, sizeof(Cs35HaloRuntime) * CS35_AMPS);
     return true;
 }
 
@@ -1811,7 +1811,8 @@ extern "C" void sheng_audio_probe(void) {
     gAudio.lock = IOLockAlloc();
     gAudio.ringLock = IOSimpleLockAlloc();
     gAudio.ring = static_cast<Audio::RingSlot *>(IOMallocZeroData(sizeof(Audio::RingSlot) * kRing));
-    if (!gAudio.lock || !gAudio.ringLock || !gAudio.ring) {fail(2); return;}
+    gAudio.ampRuntime = static_cast<Cs35HaloRuntime *>(IOMallocZeroData(sizeof(Cs35HaloRuntime) * CS35_AMPS));
+    if (!gAudio.lock || !gAudio.ringLock || !gAudio.ring || !gAudio.ampRuntime) {fail(2); return;}
     thread_t thread;
     if (kernel_thread_start(audioThread, nullptr, &thread) != KERN_SUCCESS) {fail(3); return;}
     thread_deallocate(thread);
