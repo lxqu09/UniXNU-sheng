@@ -149,8 +149,7 @@ bool mapWindow(Window &w, uint64_t base) {
 void voteDomain(unsigned d) {
     Window &w = gDomain[d];
     uint32_t khz = 0;
-    // On a 1-core domain (d2 Cortex-X3), core_count==1 is the normal single-core top bin, not a multi-core turbo limit.
-    int level = pickLevel(w.va, kDomainCpus[d] > 1, &khz, nullptr);
+    int level = pickLevel(w.va, true, &khz, nullptr);
     if (level < 0) return;
     w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
     wr32(w.va, kRegPerfState, (uint32_t)level);

@@ -72,7 +72,7 @@ extern "C" int host_sysctl_lut_test(void);
 #include "../CpuFreqProbe.cpp"
 
 extern "C" {
-volatile uint32_t native_adreno_method_stats[20][4];
+volatile uint32_t native_adreno_method_stats[22][4];
 volatile uint32_t native_hid_input_events[8];
 volatile int32_t native_keyboard_hid_stats[6];
 volatile uint32_t native_thermal_info[9];
