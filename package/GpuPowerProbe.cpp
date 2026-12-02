@@ -1891,7 +1891,55 @@ volatile uint32_t native_gpu_dcvs_reasons[9];
 // [7] the span in windows. macOS runs 55 to 61 never counted a wake boost, also not after 10 s without a submission (run61, 181 to
 // 191 s), so some window in every 80 ms shows work there and the GPU never counts as rested; [1] to [3] tell which kind of work.
 volatile uint32_t native_gpu_dcvs_windows[8];
+// Display-wait early governor wakeup & thermal protection telemetry:
+// [0] display wait hints, [1] early wakes, [2] display-bound boosts, [3] warm thermal-cap windows, [4] cooling windows.
+volatile uint32_t native_gpu_dcvs_extra[5];
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
+extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
+extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
+void sheng_gpu_note_display_wait(void);
+}
+uint64_t gDcvsLastDisplayWait = 0, gDcvsPendingDisplayWait = 0;
+uint32_t gDcvsArmed = 0;
+bool gDcvsDisplayWake = true;
+extern "C" void sheng_gpu_note_display_wait(void) {
+    const uint64_t now = mach_absolute_time();
+    __atomic_store_n(&gDcvsLastDisplayWait, now, __ATOMIC_RELAXED);
+    uint64_t empty = 0;
+    if (__atomic_compare_exchange_n(&gDcvsPendingDisplayWait, &empty, now, false,
+            __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+        __atomic_fetch_add(&native_gpu_dcvs_extra[0], 1u, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&gDcvsArmed, __ATOMIC_SEQ_CST))
+            thread_wakeup(event_t(&gDcvsArmed));
+    }
+}
+bool waitForGpuDemand(bool eligible, unsigned sleepMs, uint64_t lastT) {
+    if (!eligible || !gDcvsDisplayWake) {
+        IOSleep(sleepMs);
+        return false;
+    }
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(sleepMs, kMillisecondScale, &deadline);
+    if (assert_wait_deadline(event_t(&gDcvsArmed), THREAD_UNINT, deadline) != THREAD_WAITING)
+        return false;
+    __atomic_store_n(&gDcvsArmed, 1u, __ATOMIC_SEQ_CST);
+    bool early = true;
+    if (__atomic_load_n(&gDcvsPendingDisplayWait, __ATOMIC_SEQ_CST))
+        clear_wait(current_thread(), THREAD_AWAKENED);
+    else
+        early = thread_block(THREAD_CONTINUE_NULL) == THREAD_AWAKENED;
+    __atomic_store_n(&gDcvsArmed, 0u, __ATOMIC_RELEASE);
+    if (!early || mach_absolute_time() >= deadline) return false;
+    // Preserve >= 2 ms integration interval for the 19.2 MHz XO busy counter.
+    uint64_t minAbs = 0;
+    nanoseconds_to_absolutetime(2000000ull, &minAbs);
+    const uint64_t now = mach_absolute_time();
+    if (now - lastT < minAbs &&
+        assert_wait_deadline(event_t(&gDcvsPendingDisplayWait), THREAD_UNINT, lastT + minAbs) == THREAD_WAITING)
+        thread_block(THREAD_CONTINUE_NULL);
+    __atomic_fetch_add(&native_gpu_dcvs_extra[1], 1u, __ATOMIC_RELAXED);
+    return true;
 }
 uint64_t gpuBusyTicks() {
     ShengGmuIo &io = gColdDevice.io;
@@ -1954,6 +2002,25 @@ void gpuDcvsThread(void *, wait_result_t) {
     unsigned floor = bootArg("gpu-dcvs-min", 3);
     if (floor < 1) floor = 1;
     if (floor > kGpuTop) floor = kGpuTop;
+    unsigned activeFloor = bootArg("gpu-dcvs-active-min", 6);
+    if (activeFloor < floor) activeFloor = floor;
+    if (activeFloor > kGpuTop) activeFloor = kGpuTop;
+    unsigned idleMs = bootArg("gpu-dcvs-idle-ms", 400);
+    if (idleMs < 80) idleMs = 80;
+    if (idleMs > 5000) idleMs = 5000;
+    const uint64_t idleNs = (uint64_t)idleMs * 1000000ull;
+    gDcvsDisplayWake = bootArg("gpu-dcvs-display-wake", 1) != 0;
+    unsigned maxC = bootArg("gpu-dcvs-max-c", 90);
+    if (maxC < 70) maxC = 70;
+    if (maxC > 105) maxC = 105;
+    unsigned hystC = bootArg("gpu-dcvs-hyst-c", 8);
+    if (hystC < 2) hystC = 2;
+    if (hystC >= maxC - 50) hystC = 8;
+    const int32_t maxMc = (int32_t)maxC * 1000;
+    const int32_t hystMc = (int32_t)hystC * 1000;
+    const int32_t resumeMc = maxMc - hystMc;
+    constexpr unsigned kThermalGroupGpu = 4;
+    constexpr int32_t kThermalNone = (-2147483647 - 1);
     io.write32(io.cookie, ShengGmuCore, kGmuReg(0x23b0e), 0xff000000u);
     uint32_t sel = 0;
     io.read32(io.cookie, ShengGmuCore, kGmuReg(0x1f841), &sel);
@@ -1978,12 +2045,18 @@ void gpuDcvsThread(void *, wait_result_t) {
     nanoseconds_to_absolutetime((uint64_t)bootArg("gpu-dcvs-boost-ms", 1000) * 1000000, &boostAbs);
     nanoseconds_to_absolutetime(50000000ull, &wakeAbs);
     uint32_t touches = &native_hid_input_events ? native_hid_input_events[6] : 0;
-    bool idle = false;
+    auto gpuSubmits = []() -> uint32_t {
+        if (!&native_adreno_method_stats) return 0;
+        return native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0] + native_adreno_method_stats[21][0];
+    };
+    uint32_t lastSubmits = gpuSubmits();
+    bool idle = false, cooling = false, eligible = false;
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
     uint64_t floorIdleSince = lastT;
     unsigned sleepMs = 16;
     for (;;) {
-        IOSleep(sleepMs);
+        (void)waitForGpuDemand(eligible, sleepMs, lastT);
+        (void)__atomic_exchange_n(&gDcvsPendingDisplayWait, uint64_t(0), __ATOMIC_ACQ_REL);
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
         if(tracePerf && !(++perfTick&1))gpuPerfTick(busy);
         uint64_t ns = 0;
@@ -1993,11 +2066,13 @@ void gpuDcvsThread(void *, wait_result_t) {
         lastBusy = busy; lastT = t;
         if (!ns) continue;
         winBusy += busyNs; winNs += ns; atLevel[cur] += ns;
-        // Work in this window: 1 % of it busy or more, or jobs in the ring. A window with a trace of busy time and no job (every
-        // idle window has one: 298 of 298 in a 10 s idle stretch, 1 us each) is rest, or the GPU never rests, the wake boost never
-        // fires and the first job after a pause runs its first 16 ms at the floor.
+        const uint32_t nowSubmits = gpuSubmits();
+        const bool submitsChanged = nowSubmits != lastSubmits;
+        lastSubmits = nowSubmits;
+        // Work in this window: >= 1% busy, hardware ring pending, or new user submissions (including ring 1 under gpu-preempt=2).
         const bool ringPending = gpuRd(A740_CP_RB_RPTR) != gpuRd(A740_CP_RB_WPTR);
-        const bool active = busyNs * 100 >= ns || ringPending;
+        const bool active = busyNs * 100 >= ns || ringPending || submitsChanged;
+        const bool busyActive = busyNs * 100 >= ns * 3 || ringPending || submitsChanged;
         ++seen;
         if (busyNs) {
             ++seenBusy;
@@ -2018,26 +2093,40 @@ void gpuDcvsThread(void *, wait_result_t) {
         uint64_t peak = 0;
         for (unsigned i = 0; i < keep; ++i) if (kept[i] > peak) peak = kept[i];
         runNs = busyNs * 100 >= ns * 95 ? runNs + ns : 0;
+        // Display-bound boost: a direct-scanout swap waited on a GPU fence within the last 250 ms while the GPU is active.
+        const uint64_t dispWait = __atomic_load_n(&gDcvsLastDisplayWait, __ATOMIC_RELAXED);
+        uint64_t dispAgeNs = UINT64_MAX;
+        if (dispWait && t >= dispWait) absolutetime_to_nanoseconds(t - dispWait, &dispAgeNs);
+        const bool displayBound = gDcvsDisplayWake && active && dispAgeNs <= 250000000ull;
         unsigned want = cur, reason = 0;
         bool rested = false;
-        if (sumBusy * 100 > sumNs * 85 || runNs >= 50000000ull) {
-            want = kGpuTop;reason = 1;
-        } else if (gpuLevelFor(need * 11 / 10) > cur) {
-            want = gpuLevelFor(need * 11 / 10);reason = 2;
+        if (sumBusy * 100 >= sumNs * 45 || runNs >= 50000000ull || displayBound) {
+            if (displayBound && sumBusy * 100 < sumNs * 45 && cur < kGpuTop)
+                __atomic_fetch_add(&native_gpu_dcvs_extra[2], 1u, __ATOMIC_RELAXED);
+            want = kGpuTop; reason = 1;
+        } else if (sumBusy * 100 >= sumNs * 25 && cur < kGpuTop) {
+            const unsigned stepped = cur + 2 <= kGpuTop ? cur + 2 : kGpuTop;
+            const unsigned byNeed = gpuLevelFor(need * 12 / 10);
+            want = byNeed > stepped ? byNeed : stepped;
+            reason = 2;
+        } else if (gpuLevelFor(need * 12 / 10) > cur) {
+            want = gpuLevelFor(need * 12 / 10); reason = 2;
         } else if (spanActive) {
-            if (cur > floor && peak * 10 <= (uint64_t)kGpuMHz[cur - 1] * 8) {
-                if (++down >= 4 + hold) {want = cur - 1;reason = 3;}
+            const unsigned minActive = busyActive ? activeFloor : floor;
+            if (cur < minActive) {
+                want = minActive; reason = 7;
+            } else if (cur > minActive && peak * 10 <= (uint64_t)kGpuMHz[cur - 1] * 8) {
+                if (++down >= 8 + hold) {want = cur - 1; reason = 3;}
             } else {
                 down = 0;
             }
         } else {
             uint64_t quiet = 0;
             absolutetime_to_nanoseconds(t - idleSince, &quiet);
-            if (quiet >= 80000000ull) {want = floor;reason = 4;rested = true;}
+            if (quiet >= idleNs) {want = floor; reason = 4; rested = true;}
         }
         if (active) idleSince = t;
-        // Idle only after those 80 ms: one empty window at the floor is the gap between two light frames, not a rest, and the wake boost
-        // after it took the level to the top about once a second with the GPU under 1 % busy (run54: 96 % of the time above the floor).
+        // Idle only after `idleNs` (400 ms default): prevents CPU stutters or inter-frame gaps from sawtoothing GPU/DDR down to L3.
         if (rested && !idle) native_gpu_dcvs_windows[6] = native_gpu_dcvs_windows[6] + 1;
         if (rested) idle = true;
         if (active && idle) {
@@ -2048,12 +2137,33 @@ void gpuDcvsThread(void *, wait_result_t) {
             if (t >= touchEnd) native_gpu_dcvs[13] = native_gpu_dcvs[13] + 1;
             touchEnd = t + boostAbs;
         }
-        if (t < touchEnd) {want = kGpuTop;reason = 5;}
+        if (t < touchEnd) {want = kGpuTop; reason = 5;}
         else if (t < wakeEnd) {
             const unsigned wake = gpuLevelFor(kGpuMHz[cur] * 2 > 578 ? kGpuMHz[cur] * 2 : 578);
-            if (want < wake) {want = wake;reason = 6;}
+            if (want < wake) {want = wake; reason = 6;}
         }
-        if (want < floor) {want = floor;reason = 7;}
+        if (want < floor) {want = floor; reason = 7;}
+        // Smooth thermal headroom envelope using ThermalProbe GPU TSENS (full 680 MHz below resumeMc, linear cap to maxMc).
+        int32_t gpuMc = kThermalNone;
+        if (&native_thermal_info && native_thermal_info[0] == 2 && &native_thermal_now)
+            gpuMc = native_thermal_now[kThermalGroupGpu];
+        if (gpuMc != kThermalNone) {
+            if (gpuMc >= maxMc) cooling = true;
+            else if (gpuMc <= resumeMc) cooling = false;
+            if (cooling) {
+                if (want > floor) {want = floor; reason = 3;}
+                __atomic_fetch_add(&native_gpu_dcvs_extra[4], 1u, __ATOMIC_RELAXED);
+            } else if (gpuMc > resumeMc) {
+                const unsigned headroom = (unsigned)(maxMc - gpuMc);
+                const unsigned limit = floor + (kGpuTop - floor) * headroom / (unsigned)hystMc;
+                if (want > limit) {
+                    want = limit; reason = 3;
+                    __atomic_fetch_add(&native_gpu_dcvs_extra[3], 1u, __ATOMIC_RELAXED);
+                }
+            }
+        } else {
+            cooling = false;
+        }
         if (want != cur) {
             const bool voted = gpuVote(want);
             const uint32_t slot = native_gpu_dcvs_log_count & 255;
@@ -2069,6 +2179,7 @@ void gpuDcvsThread(void *, wait_result_t) {
             else native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
             down = 0;
         }
+        eligible = !cooling && (gpuMc == kThermalNone || gpuMc < resumeMc) && cur < kGpuTop;
         if (tracePerf || cur != floor || active || ringPending || t < touchEnd || t < wakeEnd ||
             (sleepMs > 16 && busyNs >= 160000ull)) {
             floorIdleSince = t;

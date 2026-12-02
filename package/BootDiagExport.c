@@ -804,6 +804,10 @@ extern volatile uint64_t native_adreno_obs3_stats[2][26] __attribute__((weak_imp
 extern volatile uint32_t native_adreno_maint_scoped __attribute__((weak_import));
 extern volatile uint32_t native_adreno_impw_seed_skip __attribute__((weak_import));
 extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
+extern volatile uint32_t native_gpu_dcvs_extra[5] __attribute__((weak_import));
+extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_import));
+extern volatile uint32_t sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
+extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
 // Read with `sysctl -n kern.unixnu_disp_diag` and `sysctl -b kern.unixnu_p1disp01 > p1disp01.bin`.
@@ -943,9 +947,24 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     }
   }
   if (&native_gpu_dcvs && native_gpu_dcvs[0]) {
-    static const char f_dcvs[] BL_DC_STR = "[gpu dcvs] level=%u changes=%u failed=%u busy=%u%% touch=%u wake=%u\n";
+    static const char f_dcvs[] BL_DC_STR =
+      "[gpu dcvs] level=%u changes=%u failed=%u busy=%u%% touch=%u wake=%u disp_hint=%u disp_wake=%u disp_boost=%u therm_cap=%u cool=%u\n";
+    const volatile uint32_t *ex = &native_gpu_dcvs_extra ? native_gpu_dcvs_extra : NULL;
     DD_PUT(f_dcvs, native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
-           native_gpu_dcvs[13], native_gpu_dcvs[14]);
+           native_gpu_dcvs[13], native_gpu_dcvs[14],
+           ex ? ex[0] : 0u, ex ? ex[1] : 0u, ex ? ex[2] : 0u, ex ? ex[3] : 0u, ex ? ex[4] : 0u);
+  }
+  if (&sheng_edge_cross_type_steals && &sheng_edge_idle_beside_excess) {
+    static const char f_edge[] BL_DC_STR = "[edge] steals E=%u P=%u idle_beside_excess E=%u P=%u\n";
+    DD_PUT(f_edge, sheng_edge_cross_type_steals[0], sheng_edge_cross_type_steals[1],
+           sheng_edge_idle_beside_excess[0], sheng_edge_idle_beside_excess[1]);
+  }
+  if (&sheng_thermal_row) {
+    char trow[256];
+    static const char f_row[] BL_DC_STR = "%s\n";
+    for (unsigned ti = 0; ti < 2; ++ti) {
+      if (sheng_thermal_row(ti, trow, sizeof trow)) DD_PUT(f_row, trow);
+    }
   }
 #pragma clang diagnostic pop
   text[len] = 0;

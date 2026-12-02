@@ -62,6 +62,7 @@ extern "C" uint64_t mach_absolute_time(void);
 extern "C" int kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *);
 extern "C" void thread_deallocate(thread_t);
 extern "C" void IOSleep(unsigned);
+extern "C" void IODelay(unsigned);
 extern "C" IOLock *IOLockAlloc(void);
 extern "C" void IOLockLock(IOLock *);
 extern "C" void IOLockUnlock(IOLock *);
@@ -160,6 +161,8 @@ extern "C" IOLock *IOLockAlloc(void) {
 extern "C" void IOLockLock(IOLock *lock) { lock->mutex.lock(); }
 extern "C" void IOLockUnlock(IOLock *lock) { lock->mutex.unlock(); }
 extern "C" uint64_t sheng_cpu_idle_mach(int cpu) { return gIdle[static_cast<unsigned>(cpu)].load(std::memory_order_relaxed); }
+static size_t gDelayCalls;
+extern "C" void IODelay(unsigned us) { (void)us; ++gDelayCalls; }
 extern "C" void IOSleep(unsigned ms) {
     std::array<uint32_t, 8> busy{};
     size_t step;
@@ -800,7 +803,32 @@ static int memBcmCompletionTest() {
     CHECK(gMemBcm.mc0Vote == 8191u && gMemBcm.sh0Vote == 8191u);
 
     CHECK(applyMemBcmTier(0));
-    CHECK(gMemBcm.tier == 0 && gMemBcm.mc0Vote == 0 && gMemBcm.sh0Vote == 0);
+    CHECK(gMemBcm.tier == 0 && gMemBcm.mc0Vote == 0 && gMemBcm.sh0Vote == 0 && gMemBcm.acvVote == 0);
+    CHECK(!hostSharedHeld);
+
+    // 6. Three-command SH0 + MC0 + ACV perfmode (BIT(3) = 8 on SM8550) encoding and snapshot export.
+    gMemBcm.acv = {0x30000u, 0u, 0, 2, true};
+    const uint32_t cmd2DataIdx = (tcsBase + 2u * gMemBcm.layout.cmd_stride + gMemBcm.layout.cmd_data) / 4;
+    const uint32_t cmd2StatusIdx = (tcsBase + 2u * gMemBcm.layout.cmd_stride + gMemBcm.layout.cmd_data + 4u) / 4;
+    rsc[irqStatusIdx] = 0u;
+    rsc[statusIdx] = 1u;
+    rsc[cmd0StatusIdx] = 1u << 16;
+    rsc[cmd1StatusIdx] = 1u << 16;
+    rsc[cmd2StatusIdx] = 1u << 16;
+    gSleepCalls = 0;
+    gDelayCalls = 0;
+    CHECK(applyMemBcmTier(2));
+    CHECK(gSleepCalls == 0 && gDelayCalls == 0);
+    CHECK(gMemBcm.tier == 2 && gMemBcm.acvVote == 8u);
+    CHECK(rsc[cmd2DataIdx] == ((1u << 30) | (1u << 29) | 8u));
+    CHECK(applyMemBcmTier(1));
+    CHECK(gMemBcm.tier == 1 && gMemBcm.acvVote == 0u);
+    CHECK(rsc[cmd2DataIdx] == ((1u << 30) | (1u << 29)));
+    CHECK(applyMemBcmTier(0));
+    CHECK(gMemBcm.tier == 0 && gMemBcm.acvVote == 0u);
+    CHECK(rsc[cmd2DataIdx] == (1u << 30));
+    snapshotMemBcm();
+    CHECK(field(lineFor(snapshot(), "mem_bcm "), "acv_vote") == 0u);
     CHECK(!hostSharedHeld);
     gMemBcm = {};
     cleanup();

@@ -221,12 +221,12 @@ struct MemBcmState {
     IOMemoryMap *rscMap;
     uintptr_t rscVa;
     QcomRscLayout layout;
-    BcmInfo mc0, sh0;
+    BcmInfo mc0, sh0, acv;
     bool ready;
     bool inFlight;
     unsigned inFlightCmds;
-    uint32_t pendingTier, pendingMc0, pendingSh0;
-    uint32_t tier, mc0Vote, sh0Vote, sends;
+    uint32_t pendingTier, pendingMc0, pendingSh0, pendingAcv;
+    uint32_t tier, mc0Vote, sh0Vote, acvVote, sends;
 };
 MemBcmState gMemBcm;
 
@@ -240,7 +240,7 @@ struct L3Snapshot {
     uint32_t mapped, enabled, voteValid, voteKHz, lutMinKHz, lutMaxKHz;
 };
 struct MemBcmSnapshot {
-    uint32_t enabled, ready, tier, mc0Vote, sh0Vote, mc0Unit, sh0Unit, sends;
+    uint32_t enabled, ready, tier, mc0Vote, sh0Vote, acvVote, mc0Unit, sh0Unit, sends;
 };
 struct CpuSnapshot {
     uint64_t sequence, sampleNs, intervalNs;
@@ -361,6 +361,7 @@ void snapshotMemBcm() {
     s.tier = gMemBcm.tier;
     s.mc0Vote = gMemBcm.mc0Vote;
     s.sh0Vote = gMemBcm.sh0Vote;
+    s.acvVote = gMemBcm.acvVote;
     s.mc0Unit = gMemBcm.mc0.unit;
     s.sh0Unit = gMemBcm.sh0.unit;
     s.sends = gMemBcm.sends;
@@ -432,6 +433,7 @@ void initMemBcm() {
     const uintptr_t dbVa = static_cast<uintptr_t>(dbMap->getVirtualAddress());
     const bool okMc0 = findCmdDbBcm(dbVa, kCmdDbSize, "MC0", gMemBcm.mc0);
     const bool okSh0 = findCmdDbBcm(dbVa, kCmdDbSize, "SH0", gMemBcm.sh0);
+    (void)findCmdDbBcm(dbVa, kCmdDbSize, "ACV", gMemBcm.acv);
     dbMap->release();
     if (!okMc0 && !okSh0) return;
     IODeviceMemory *rscMem = IODeviceMemory::withRange(kRscBase, kRscSize);
@@ -470,6 +472,7 @@ void reclaimMemBcmInFlight() {
     gMemBcm.tier = gMemBcm.pendingTier;
     gMemBcm.mc0Vote = gMemBcm.pendingMc0;
     gMemBcm.sh0Vote = gMemBcm.pendingSh0;
+    gMemBcm.acvVote = gMemBcm.pendingAcv;
     ++gMemBcm.sends;
     gMemBcm.inFlight = false;
     gMemBcm.inFlightCmds = 0;
@@ -483,11 +486,13 @@ bool applyMemBcmTier(uint32_t tier) {
     if (gMemBcm.inFlight) return false;
     // SM8550 4-channel LPDDR5X-8400 aggregate peak (~67.2 GB/s); with real cmd-db unit=4,200,000 B/s,
     // 68,800,000 kB/s maps to 0x3fff (16383, max DDR/LLCC OPP) and 34,400,000 kB/s to ~8191 (mid).
+    // ACV is SM8550 fixed perfmode BCM (BIT(3) = 8 per pinned a6xx_catalog.c / ShengGmuVotesSource.h).
     static constexpr uint64_t kTierKBps[3] = {0ull, 34400000ull, 68800000ull};
+    static constexpr uint32_t kSm8550AcvPerfmode = 1u << 3;
     const uint64_t kBps = tier < 3 ? kTierKBps[tier] : kTierKBps[2];
-    uint32_t addrs[2] = {}, vals[2] = {};
+    uint32_t addrs[3] = {}, vals[3] = {};
     unsigned count = 0;
-    uint32_t mc0Vote = 0, sh0Vote = 0;
+    uint32_t mc0Vote = 0, sh0Vote = 0, acvVote = 0;
     if (gMemBcm.sh0.found) {
         sh0Vote = computeBcmVote(kBps, gMemBcm.sh0);
         addrs[count] = gMemBcm.sh0.address;
@@ -500,11 +505,17 @@ bool applyMemBcmTier(uint32_t tier) {
         vals[count] = encodeBcmCmd(mc0Vote, mc0Vote);
         ++count;
     }
+    if (gMemBcm.acv.found) {
+        acvVote = tier >= 2 ? kSm8550AcvPerfmode : 0u;
+        addrs[count] = gMemBcm.acv.address;
+        vals[count] = (1u << 30) | (tier ? (1u << 29) : 0u) | acvVote;
+        ++count;
+    }
     if (!count) return false;
     AppsSmmuLock tcsOwner;
     if (!tcsOwner.ready()) return false;
-    QcomRpmhWrite writes[16];
-    const unsigned n = qcom_rpmh_active_request(&gMemBcm.layout, kRscSharedTcs, addrs, vals, count, writes, 16);
+    QcomRpmhWrite writes[24];
+    const unsigned n = qcom_rpmh_active_request(&gMemBcm.layout, kRscSharedTcs, addrs, vals, count, writes, 24);
     if (!n) return false;
     for (unsigned i = 0; i < n; ++i) wr32(gMemBcm.rscVa, kRscTcsOffset + writes[i].offset, writes[i].value);
     gMemBcm.inFlight = true;
@@ -512,9 +523,14 @@ bool applyMemBcmTier(uint32_t tier) {
     gMemBcm.pendingTier = tier;
     gMemBcm.pendingMc0 = mc0Vote;
     gMemBcm.pendingSh0 = sh0Vote;
+    gMemBcm.pendingAcv = acvVote;
     // This governor thread keeps ownership even when hardware completion is delayed.
     tcsOwner.transfer();
     bool done = memBcmTcsComplete(count);
+    for (unsigned spins = 0; !done && spins < 50; ++spins) {
+        IODelay(10);
+        done = memBcmTcsComplete(count);
+    }
     for (unsigned tries = 0; !done && tries < 10; ++tries) {
         IOSleep(1);
         done = memBcmTcsComplete(count);
@@ -708,8 +724,8 @@ void governorThread(void *, wait_result_t) {
             const uint32_t curKHz = levelKHz(l, cur[d]);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             unsigned want = nonTurboMax;
-            if (busy[d] < 900) {
-                const uint64_t need = (uint64_t)curKHz * busy[d] * 125 / 100000;
+            if (busy[d] < 700) {
+                const uint64_t need = (uint64_t)curKHz * busy[d] * 150 / 100000;
                 want = 0;
                 while (want + 1 < l.count && l.khz[want] < need) ++want;
             }
@@ -727,7 +743,7 @@ void governorThread(void *, wait_result_t) {
                     fullState[d] += stateKHz / 1000;
                 }
             }
-            if (framing) {
+            if (framing && busy[d] >= 150) {
                 const unsigned framePct = d == 2 ? gFramePctPrime : (d > 0 ? gFramePctP : gFramePct);
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[nonTurboMax] * framePct) ++want;
             }
@@ -741,7 +757,7 @@ void governorThread(void *, wait_result_t) {
                 while (want + 1 < l.count && l.khz[want] < gEFloorKHz) ++want;
             }
             const bool boostAllowed = gBoostEnabled && l.hasBoost && boostAdmitted(d, gSnapshot.sampleNs, stateKHz, w.voted >= 0 ? w.votedKHz : 0);
-            if (boostAllowed && busy[d] >= 900)
+            if (boostAllowed && busy[d] >= 850)
                 want = l.count;
             if (want > cur[d]) {
                 cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];
@@ -763,14 +779,15 @@ void governorThread(void *, wait_result_t) {
         snapshotL3();
         snapshotMemBcm();
         IOLockUnlock(gLock);
+        active = framing || boost || busy[1] >= 350 || busy[2] >= 350;
         if (gMemBcm.ready) {
             reclaimMemBcmInFlight();
             memTier = gMemBcm.tier;
             uint32_t sumBusy = 0;
             for (unsigned c = 0; c < kCpus; ++c) sumBusy += cpuBusy[c];
             uint32_t wantTier = 0;
-            if (busy[2] >= 800 || busy[1] >= 800 || sumBusy >= 3000) wantTier = 2;
-            else if (busy[2] >= 600 || busy[1] >= 600 || sumBusy >= 1500) wantTier = 1;
+            if (framing || busy[2] >= 700 || busy[1] >= 700 || sumBusy >= 2400) wantTier = 2;
+            else if (busy[2] >= 500 || busy[1] >= 500 || sumBusy >= 1200) wantTier = 1;
             if (wantTier > memTier) {
                 memDown = 0;
                 if (applyMemBcmTier(wantTier)) memTier = wantTier;
@@ -831,8 +848,8 @@ extern "C" size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity) {
         "l3 mapped=%u enabled=%u vote_khz=%u vote_valid=%u lut_min_khz=%u lut_max_khz=%u\n",
         s.l3.mapped, s.l3.enabled, s.l3.voteKHz, s.l3.voteValid, s.l3.lutMinKHz, s.l3.lutMaxKHz);
     if (n < capacity) n += (size_t)snprintf(out + n, capacity - n,
-        "mem_bcm enabled=%u ready=%u tier=%u mc0_vote=%u sh0_vote=%u mc0_unit=%u sh0_unit=%u sends=%u\n",
-        s.memBcm.enabled, s.memBcm.ready, s.memBcm.tier, s.memBcm.mc0Vote, s.memBcm.sh0Vote,
+        "mem_bcm enabled=%u ready=%u tier=%u mc0_vote=%u sh0_vote=%u acv_vote=%u mc0_unit=%u sh0_unit=%u sends=%u\n",
+        s.memBcm.enabled, s.memBcm.ready, s.memBcm.tier, s.memBcm.mc0Vote, s.memBcm.sh0Vote, s.memBcm.acvVote,
         s.memBcm.mc0Unit, s.memBcm.sh0Unit, s.memBcm.sends);
     if (n < capacity) n += (size_t)snprintf(out + n, capacity - n,
         "cpu_busy_pm=%u,%u,%u,%u,%u,%u,%u,%u\n",
@@ -882,7 +899,7 @@ extern "C" void sheng_cpufreq_poll(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 1000, frameMs = 300, framePct = 60, framePctP = 80, framePctPrime = 100, hidBoost = 1;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 1000, frameMs = 300, framePct = 70, framePctP = 80, framePctPrime = 85, hidBoost = 1;
     unsigned boostEn = 0, boostMaxC = 85, boostResumeC = 0, memBcmEn = 1;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
