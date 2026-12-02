@@ -1,0 +1,32 @@
+sheng: enable bounded 128-page batching in pmap_remove_options().
+
+Without batching, pmap_remove_options() removes an entire 2 MiB L2 twig
+(512 x 4 KiB pages) inside one non-preemptible pmap_lock hold, causing
+multi-millisecond scheduling and frame-time stalls during VM/BO teardown.
+Reuse XNU's existing rdar://84856940 bounded remove loop (128 leaf pages
+per lock hold, matching UniXNU-caihong's opd2404-pmap-remove-batch.patch).
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -4510,7 +4510,7 @@ pmap_remove_options(
+ 	while (va < end) {
+ 		vm_map_address_t l;
+ 
+-#if XNU_TARGET_OS_XR
++#if XNU_TARGET_OS_XR || defined(__arm64__)
+ 		/* rdar://84856940 */
+ 		unsigned int const BATCH_SIZE = 128 * pt_attr_leaf_size(pt_attr);
+ 
+@@ -4522,9 +4522,9 @@ pmap_remove_options(
+ 			// We're not allowed to cross an L2 boundary.
+ 			l = l_twig;
+ 		}
+-#else /* XNU_TARGET_OS_XR */
++#else
+ 		l = ((va + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr));
+-#endif /* XNU_TARGET_OS_XR */
++#endif
+ 		if (l > end) {
+ 			l = end;
+ 		}

@@ -203,8 +203,8 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +#if __AMP__
 +/*
 + * sheng: within PSET_AMP_P (cpu3..4 A715, cpu5..6 A710, cpu7 X3 Prime), prefer
-+ * cpu7 -> cpu3..4 -> cpu5..6 for FG/FIXEDPRI/UI threads and cpu5..6 -> cpu3..4 -> cpu7
-+ * for lower-priority P work so Cortex-X3 stays available for WindowServer and UI.
++ * cpu7 -> cpu3..4 -> cpu5..6 for DEFAULT/IN/FG/FIXEDPRI/UI threads and cpu5..6 -> cpu3..4 -> cpu7
++ * for UTILITY/BG P work so game/app threads use X3+A715 while background work stays off X3.
 + */
 +static inline int
 +sheng_pick_p_cpu(uint64_t map, bool prefer_prime)
@@ -242,7 +242,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +					bool keep_hint = !(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0);
 +#if __AMP__
 +					if (keep_hint && pset->pset_type == PSET_AMP_P) {
-+						const bool prefer_prime = (thread->sched_pri >= BASEPRI_FOREGROUND);
++						const bool prefer_prime = (thread->sched_pri >= BASEPRI_DEFAULT);
 +						if (prefer_prime && processor->cpu_id != 7 && bit_test(idle_map, 7)) {
 +							keep_hint = false;
 +						} else if (!prefer_prime && processor->cpu_id == 7 && (idle_map & 0x78ULL) != 0) {
@@ -279,7 +279,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +		int cpuid;
 +#if __AMP__
 +		if (pset->pset_type == PSET_AMP_P) {
-+			cpuid = sheng_pick_p_cpu(preferred_idle_map, thread->sched_pri >= BASEPRI_FOREGROUND);
++			cpuid = sheng_pick_p_cpu(preferred_idle_map, thread->sched_pri >= BASEPRI_DEFAULT);
 +		} else
 +#endif /* __AMP__ */
 +		{
@@ -299,7 +299,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 -				cpuid = lsb_first(non_avoided_idle_map);
 +#if __AMP__
 +			if (pset->pset_type == PSET_AMP_P) {
-+				cpuid = sheng_pick_p_cpu(non_avoided_idle_map, thread->sched_pri >= BASEPRI_FOREGROUND);
++				cpuid = sheng_pick_p_cpu(non_avoided_idle_map, thread->sched_pri >= BASEPRI_DEFAULT);
 +			} else
 +#endif /* __AMP__ */
 +			{
@@ -317,7 +317,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 -		cpuid = lsb_first(idle_map);
 +#if __AMP__
 +		if (pset->pset_type == PSET_AMP_P) {
-+			cpuid = sheng_pick_p_cpu(idle_map, thread->sched_pri >= BASEPRI_FOREGROUND);
++			cpuid = sheng_pick_p_cpu(idle_map, thread->sched_pri >= BASEPRI_DEFAULT);
 +		} else
 +#endif /* __AMP__ */
 +		{
