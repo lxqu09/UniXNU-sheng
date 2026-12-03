@@ -738,6 +738,14 @@ static int cmd_identify(int fd, unsigned timeout_ms, const char *db_path)
     if (ensure_bio_ready(fd, db_path) != 0) return 1;
     uint8_t buf[SHENG_FP_TA_BIO_MIN_SIZE];
     int32_t st = -1;
+    if (ta_cmd_param(fd, SHENG_FP_TA_TARGET_BIO, BIO_CMD_GET_INDICES, 16u, buf, sizeof(buf), &st) != 0 || st != 0) {
+        fprintf(stderr, "get_indices failed: ta_status=%d (0x%x)\n", st, (uint32_t)st);
+        return 1;
+    }
+    if (sheng_fp_get_le32(buf + 0x10) == 0u) {
+        fprintf(stderr, "No enrolled fingerprints.\n");
+        return 1;
+    }
     if (ta_cmd(fd, SHENG_FP_TA_TARGET_BIO, SHENG_FP_TA_BIO_BEGIN_IDENTIFY, buf, sizeof(buf), &st) != 0 || st != 0) {
         fprintf(stderr, "begin_identify failed: ta_status=%d (0x%x)\n", st, (uint32_t)st);
         return 1;

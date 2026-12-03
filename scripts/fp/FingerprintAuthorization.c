@@ -26,9 +26,10 @@ static int locked(void) {
  if(value)CFRelease(value);return result;
 }
 static int verify(Mechanism *m) {
- uid_t owner;struct stat console;
+ uid_t owner;struct stat console,db;
  if(geteuid()!=0 || fp_owner_uid(&owner) || stat("/dev/console",&console) ||
-    !sheng_fp_unlock_allowed(geteuid(),owner,console.st_uid,locked(),access("/var/db/sheng-fp/lockscreen_disabled",F_OK)==0))return 0;
+    !sheng_fp_unlock_allowed(geteuid(),owner,console.st_uid,locked(),access("/var/db/sheng-fp/lockscreen_disabled",F_OK)==0) ||
+    lstat("/var/db/sheng-fp/db.bin",&db) || !sheng_fp_db_enrolled(&db))return 0;
  const AuthorizationValue *name=NULL;AuthorizationContextFlags flags=0;
  if(m->plugin->cb->GetContextValue(m->engine,kAuthorizationEnvironmentUsername,&flags,&name)==errAuthorizationSuccess && name && name->length) {
   if(!name->data || name->length>256)return 0;
@@ -38,7 +39,7 @@ static int verify(Mechanism *m) {
  }
  const char *cli="/Library/PrivilegedHelperTools/org.unixnu.sheng-fingerprint/sheng-fp-cli";
  struct stat st;if(lstat(cli,&st)||!S_ISREG(st.st_mode)||st.st_uid!=0||(st.st_mode&022)||st.st_nlink!=1)return 0;
- char *args[]={(char*)cli,"identify","15000",NULL};char *env[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin",NULL};
+ char *args[]={(char*)cli,"identify","8000",NULL};char *env[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin",NULL};
  posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
  posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0);
  posix_spawn_file_actions_addopen(&actions,1,"/dev/null",O_WRONLY,0);
@@ -51,7 +52,7 @@ static int verify(Mechanism *m) {
     stat("/dev/console",&console)==0 && console.st_uid==owner;
   if(done<0)return 0;
   clock_gettime(CLOCK_MONOTONIC,&now);
-  if(now.tv_sec-start.tv_sec>=20){kill(pid,SIGKILL);(void)waitpid(pid,NULL,WNOHANG);return 0;}
+  if(now.tv_sec-start.tv_sec>=12){kill(pid,SIGKILL);(void)waitpid(pid,NULL,WNOHANG);return 0;}
   usleep(25000);
  }
 }
