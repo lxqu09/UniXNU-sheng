@@ -23,6 +23,7 @@
 // they are never freed. No other thread makes a secure world call, reads the file or touches RPMB for this session; the slot's lock
 // is never held across one. The log has stages, result codes and counters only: never the cover's UID, its challenge or a token.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
@@ -173,6 +174,8 @@ void cleanAll() {
 
 // ---- the session's transport and storage ----
 sheng_devauth gDevauth;
+IOLock *gRpmbLock;
+bool gRpmbRegistered;
 // qtee_session.smc: INVOKE (in and out) or CB_RSP (out), between the cache maintenance of all three buffers.
 int teeSmc(void *, int callbackResponse, uint64_t *type, int64_t *result) {
     cleanAll();
@@ -361,7 +364,10 @@ bool openSession() {
     d.sleep_ms = sleepMs;
     sheng_devauth_init(&d);
     IOLog("sheng devauth: listener memory at %llx, %u bytes\n", static_cast<unsigned long long>(d.rpmb_pa), d.rpmb_size);
+    if (gRpmbLock) IOLockLock(gRpmbLock);
     const int rc = sheng_devauth_open(&d);
+    if (!rc) __atomic_store_n(&gRpmbRegistered, true, __ATOMIC_RELEASE);
+    if (gRpmbLock) IOLockUnlock(gRpmbLock);
     publish();
     if (rc) {
         sessionFailed(rc);
@@ -440,7 +446,9 @@ bool loadApplication() {
     stage(StFirmware);
     IOLog("sheng devauth: firmware read (bytes %u, waits %u)\n", static_cast<uint32_t>(size), native_devauth_stats[12]);
     const uint64_t began = nowMs();
+    if (gRpmbLock) IOLockLock(gRpmbLock);
     rc = sheng_devauth_load(&gDevauth, elf, static_cast<uint32_t>(size));
+    if (gRpmbLock) IOLockUnlock(gRpmbLock);
     const uint32_t ms = static_cast<uint32_t>(nowMs() - began);
     IOFreeData(elf, static_cast<vm_size_t>(size));
     publish();
@@ -469,7 +477,9 @@ void serve() {
         if (!take(r)) continue;
         uint8_t token[16] = {};
         const uint64_t began = nowMs();
+        if (gRpmbLock) IOLockLock(gRpmbLock);
         const int rc = sheng_devauth_token(&gDevauth, r.uid, r.challenge, token);
+        if (gRpmbLock) IOLockUnlock(gRpmbLock);
         const uint32_t ms = static_cast<uint32_t>(nowMs() - began);
         wipe(r.uid, sizeof r.uid);
         wipe(r.challenge, sizeof r.challenge);
@@ -510,6 +520,46 @@ void devauthThread(void *, wait_result_t) {
 
 extern "C" bool sheng_devauth_ready(void) {return __atomic_load_n(&gReady, __ATOMIC_ACQUIRE);}
 
+extern "C" int sheng_devauth_rpmb_registered(void) {
+    return __atomic_load_n(&gRpmbRegistered, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+extern "C" int sheng_devauth_handle_rpmb_request(void) {
+    if (!__atomic_load_n(&gRpmbRegistered, __ATOMIC_ACQUIRE) || !gRpmb.va || !gRpmb.size) return -ENXIO;
+    if (gRpmbLock) IOLockLock(gRpmbLock);
+    cleanToPoc(gRpmb.va, gRpmb.size);
+    const int rc = sheng_rpmb_dispatch(&gDevauth.storage, gDevauth.rpmb, gDevauth.rpmb_size, &gDevauth.rpmb_stats);
+    cleanToPoc(gRpmb.va, gRpmb.size);
+    native_devauth_stats[7] = gDevauth.rpmb_stats.inits;
+    native_devauth_stats[8] = gDevauth.rpmb_stats.reads;
+    native_devauth_stats[9] = gDevauth.rpmb_stats.writes;
+    native_devauth_stats[10] = gDevauth.rpmb_stats.errors;
+    if (gRpmbLock) IOLockUnlock(gRpmbLock);
+    return rc;
+}
+
+extern "C" int sheng_devauth_map_rpmb_region(uint32_t memObj, uint64_t *paOut, uint64_t *lenOut, uint32_t *mapObjOut) {
+    if (!paOut || !lenOut || !mapObjOut) return -EINVAL;
+    if (!__atomic_load_n(&gRpmbRegistered, __ATOMIC_ACQUIRE) || !gRpmb.pa || !gRpmb.size) return -ENXIO;
+    int rc = -ENOENT;
+    if (gRpmbLock) IOLockLock(gRpmbLock);
+    const bool matches = (memObj == SHENG_DEVAUTH_RPMB_MEM || memObj == SHENG_DEVAUTH_PROBE_MEM ||
+                          (memObj >= SHENG_DEVAUTH_RPMB_MAP && memObj < gDevauth.next_map));
+    if (matches) {
+        if (gDevauth.next_map >= SHENG_DEVAUTH_MAP_END) {
+            ++gDevauth.map_refusals;
+            rc = -ENOSPC;
+        } else {
+            *paOut = gRpmb.pa;
+            *lenOut = gRpmb.size;
+            *mapObjOut = gDevauth.next_map++;
+            rc = 0;
+        }
+    }
+    if (gRpmbLock) IOLockUnlock(gRpmbLock);
+    return rc;
+}
+
 extern "C" bool sheng_devauth_submit(uint32_t gen, const uint8_t uid[16], const uint8_t challenge[16],
                                      void (*done)(void *ctx, uint32_t gen, int status, const uint8_t token[16]), void *ctx) {
     IOSimpleLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
@@ -539,6 +589,7 @@ extern "C" void sheng_devauth_probe(void) {
         IOLog("sheng devauth: no lock for the request slot\n");
         return;
     }
+    if (!gRpmbLock) gRpmbLock = IOLockAlloc();
     __atomic_store_n(&gLock, lock, __ATOMIC_RELEASE);
     thread_t thread = nullptr;
     const kern_return_t kr = kernel_thread_start(devauthThread, nullptr, &thread);
