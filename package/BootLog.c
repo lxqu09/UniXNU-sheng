@@ -63,6 +63,19 @@ static const char boot_log_dc_fmt_11[] __attribute__((section("__DATA_CONST,__co
 static const char boot_log_dc_fmt_13[] __attribute__((section("__DATA_CONST,__const"))) = "[gpu tables] mode %u aperture %x/%x check %x | cp %u cpu %u made %u freed %u live %u peak %u fail %x step %u | pages %u taken %u freed %u refused %u ias %u";
 static const char boot_log_dc_fmt_15[] __attribute__((section("__DATA_CONST,__const"))) = "[edge queued] E idle, P kept fp/fg/in/df/ut/bg %u/%u/%u/%u/%u/%u none %u own %u | P idle, E kept fp/fg/in/df/ut/bg %u/%u/%u/%u/%u/%u none %u own %u";
 static const char boot_log_dc_fmt_16[] __attribute__((section("__DATA_CONST,__const"))) = "[charger auth] state=%d attach=%d result=%d last=%d gauges=%x adapter=%d pending=%x read=%d write=%d errors=%d timeout=%d retry=%d host=%d valid=%x";
+static const char boot_log_dc_fmt_17[] __attribute__((section("__DATA_CONST,__const"))) = "[charger] on=%d type=%d adap=%d real=%d icl=%d max=%d mv=%d ma=%d st=%d ct=%d lvl=%d fcc=%d w=%d auth=%x lim=%x res=%d";
+static const char boot_log_dc_fmt_18[] __attribute__((section("__DATA_CONST,__const"))) = "[charger pd] svid=%x pdo2=%x id=%x apdo=%d watts=%d fast=%d quick=%d pps_ptf=%d fg_fast=%d version=%x adapter_mv=%d adapter_temp=%d";
+static const char boot_log_dc_fmt_19[] __attribute__((section("__DATA_CONST,__const"))) = "[charger pumps] ok=%d/%d bus_current=%d/%d bus_voltage=%d battery_voltage=%d";
+static const char boot_log_dc_fmt_20[] __attribute__((section("__DATA_CONST,__const"))) = "[audio] st=%d status=%d ans=%d map=%x sent=%d done=%d amps=%x lock=%x err=%x smmu=%x bus=%x/%x op=%x i2cfail=%d starts=%x serve=%dms";
+static const char boot_log_dc_fmt_21[] __attribute__((section("__DATA_CONST,__const"))) = "[amps] %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x";
+static const char boot_log_dc_fmt_22[] __attribute__((section("__DATA_CONST,__const"))) = "[audio-glink] sent=%d deferred=%d refused=%d queued=%d asked=%d intents=%d largest=%d lastlen=%d";
+static const char boot_log_dc_fmt_23[] __attribute__((section("__DATA_CONST,__const"))) = "[audio-service] st=%d opens=%d closes=%d requests=%d refused=%d maps=%d press=%d peak=%d/%d late=%u holes=%u written=%llu";
+static const char boot_log_dc_fmt_24[] __attribute__((section("__DATA_CONST,__const"))) = "[audio-io] ahead=%d..%d behind=%d..%d frames=%u writes=%u overlap=%u/%u total=%u gaps=%u/%u int=%u/%u/%u/%u/%u/%u skew=%d..%d";
+static const char boot_log_dc_fmt_25[] __attribute__((section("__DATA_CONST,__const"))) = "[audio-thread] pri=%d base=%d min=%d policy=%d tc=%d period=%u comp=%u constraint=%u clock=%u/%d";
+static const char boot_log_dc_fmt_26[] __attribute__((section("__DATA_CONST,__const"))) = "[audio-sync] play resync=%d drift=%d..%d lead=%d capture resync=%d short=%d passed=%d";
+static const char boot_log_dc_fmt_27[] __attribute__((section("__DATA_CONST,__const"))) = "[mic] st=%d prm=%x rail=%d swr=%x link=%x slaves=%x id=%x/%x efuse=%x scp=%x txclk=%x vaclk=%x irq=%x params=%x rdto=%d ms=%d";
+static const char boot_log_dc_fmt_28[] __attribute__((section("__DATA_CONST,__const"))) = "[mic capture] st=%d status=%d asked=%d back=%d bytes=%d peak=%d mean=%d nonzero=%d";
+static const char boot_log_dc_fmt_29[] __attribute__((section("__DATA_CONST,__const"))) = "[mic regs] tx %x %x %x %x va %x %x %x swr %x %x %x %x %x %x %x pin %x slew %x";
 
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 extern void boot_cache_loader_log_capture(unsigned) __attribute__((weak_import));
@@ -2240,7 +2253,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     // maximum (mA), USB mV and mA, battery status, charge type, thermal level, charge current (mA), adapter watts, authentication and
     // suspend bits, limit sets|tries<<8|port<<16, last limit result
     if (&native_charger_stats) {
-      snprintf(row, sizeof row, "[charger] on=%d type=%d adap=%d real=%d icl=%d max=%d mv=%d ma=%d st=%d ct=%d lvl=%d fcc=%d w=%d auth=%x lim=%x res=%d",
+      snprintf(row, sizeof row, boot_log_dc_fmt_17,
                native_charger_stats[0], native_charger_stats[1], native_charger_stats[2], native_charger_stats[3], native_charger_stats[4],
                native_charger_stats[5], native_charger_stats[6], native_charger_stats[7], native_charger_stats[8], native_charger_stats[9],
                native_charger_stats[10], native_charger_stats[11], native_charger_stats[12], native_charger_stats[13], native_charger_stats[14],
@@ -2252,10 +2265,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, boot_log_dc_fmt_16,
                a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[charger pd] svid=%x pdo2=%x id=%x apdo=%d watts=%d fast=%d quick=%d pps_ptf=%d fg_fast=%d version=%x adapter_mv=%d adapter_temp=%d",
+      snprintf(row, sizeof row, boot_log_dc_fmt_18,
                a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[28], a[29], a[30], a[31]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[charger pumps] ok=%d/%d bus_current=%d/%d bus_voltage=%d battery_voltage=%d",
+      snprintf(row, sizeof row, boot_log_dc_fmt_19,
                a[22], a[23], a[24], a[25], a[26], a[27]);
       at = put(out, at, cap, row, sizeof row);
     }
@@ -2265,13 +2278,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // last opcode, I2C failures, DFS level 0 kHz, ms to playing; then per amplifier: device id, revision, EINT1, EINT2.
   if (&native_audio_stats && native_audio_stats[0]) {
     char row[240];
-    snprintf(row, sizeof row, "[audio] st=%d status=%d ans=%d map=%x sent=%d done=%d amps=%x lock=%x err=%x smmu=%x bus=%x/%x op=%x i2cfail=%d starts=%x serve=%dms",
+    snprintf(row, sizeof row, boot_log_dc_fmt_20,
              native_audio_stats[0], native_audio_stats[1], native_audio_stats[2], native_audio_stats[3], native_audio_stats[4], native_audio_stats[5],
              native_audio_stats[6], native_audio_stats[7], native_audio_stats[8], native_audio_stats[9], native_audio_stats[10], native_audio_stats[11],
              native_audio_stats[12], native_audio_stats[13], native_audio_stats[14], native_audio_stats[15]);
     at = put(out, at, cap, row, sizeof row);
     if (&native_audio_amps) {
-      snprintf(row, sizeof row, "[amps] %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x",
+      snprintf(row, sizeof row, boot_log_dc_fmt_21,
                native_audio_amps[0][0], native_audio_amps[0][1], native_audio_amps[0][2], native_audio_amps[0][3],
                native_audio_amps[1][0], native_audio_amps[1][1], native_audio_amps[1][2], native_audio_amps[1][3],
                native_audio_amps[2][0], native_audio_amps[2][1], native_audio_amps[2][2], native_audio_amps[2][3],
@@ -2283,7 +2296,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     // The audio channel's GLINK sends (AdspProbe.cpp noteChannel): sent, deferred, refused, queued, intent asked, remote intents, the
     // largest remote intent, the last deferred length.
     if (&native_adsp_audio) {
-      snprintf(row, sizeof row, "[audio-glink] sent=%d deferred=%d refused=%d queued=%d asked=%d intents=%d largest=%d lastlen=%d",
+      snprintf(row, sizeof row, boot_log_dc_fmt_22,
                native_adsp_audio[0], native_adsp_audio[1], native_adsp_audio[2], native_adsp_audio[3], native_adsp_audio[4],
                native_adsp_audio[5], native_adsp_audio[6], native_adsp_audio[7]);
       at = put(out, at, cap, row, sizeof row);
@@ -2323,7 +2336,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     if (&native_audio_service && native_audio_service[0]) {
       const ShengAudioControl *ac = &sheng_audio_diag && sheng_audio_diag() ?
           (const ShengAudioControl *)((const uint8_t *)sheng_audio_diag() - SHENG_AUDIO_DIAG_OFFSET) : NULL;
-      snprintf(row, sizeof row, "[audio-service] st=%d opens=%d closes=%d requests=%d refused=%d maps=%d press=%d peak=%d/%d late=%u holes=%u written=%llu",
+      snprintf(row, sizeof row, boot_log_dc_fmt_23,
                native_audio_service[0], native_audio_service[1], native_audio_service[2], native_audio_service[3], native_audio_service[4],
                native_audio_service[5], native_audio_service[6], native_audio_service[7] & 0xffff, (native_audio_service[7] >> 16) & 0xffff,
                ac ? ac->out_late : 0, ac ? ac->out_holes : 0, ac ? (unsigned long long)ac->out_written : 0ull);
@@ -2333,12 +2346,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     // frames of the last write, writes.
     if (&sheng_audio_diag && sheng_audio_diag()) {
       const ShengAudioDiag *d = sheng_audio_diag();
-      snprintf(row, sizeof row, "[audio-io] ahead=%d..%d behind=%d..%d frames=%u writes=%u overlap=%u/%u total=%u gaps=%u/%u int=%u/%u/%u/%u/%u/%u skew=%d..%d",
+      snprintf(row, sizeof row, boot_log_dc_fmt_24,
                d->ahead_min, d->ahead_max, d->behind_min, d->behind_max, d->io_frames, d->writes, d->overlaps, d->overlap_max,
                d->frames_total, d->gaps, d->gap_frames, d->interval[0], d->interval[1], d->interval[2], d->interval[3], d->interval[4],
                d->interval[5], d->skew_min, d->skew_max);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[audio-thread] pri=%d base=%d min=%d policy=%d tc=%d period=%u comp=%u constraint=%u clock=%u/%d", d->io_pri,
+      snprintf(row, sizeof row, boot_log_dc_fmt_25, d->io_pri,
                d->io_base, d->io_pri_min, d->io_policy, d->io_tc, d->io_period, d->io_computation, d->io_constraint, d->host_clock,
                d->host_clock_result);
       at = put(out, at, cap, row, sizeof row);
@@ -2360,7 +2373,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     }
     // Playback and capture against the shared timeline (AudioProbe.cpp syncPlayback / syncCapture).
     if (&native_audio_sync) {
-      snprintf(row, sizeof row, "[audio-sync] play resync=%d drift=%d..%d lead=%d capture resync=%d short=%d passed=%d", native_audio_sync[0],
+      snprintf(row, sizeof row, boot_log_dc_fmt_26, native_audio_sync[0],
                native_audio_sync[1], native_audio_sync[2], native_audio_sync[4], native_audio_sync[3] & 0xffff,
                (native_audio_sync[3] >> 16) & 0xffff, &native_audio_passed ? native_audio_passed : -1);
       at = put(out, at, cap, row, sizeof row);
@@ -2374,19 +2387,19 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // codec efuse, codec SCP id, TX/VA MCLK control, interrupt status, component parameters, read timeouts, ms.
   if (&native_mic_stats && native_mic_stats[0]) {
     char row[220];
-    snprintf(row, sizeof row, "[mic] st=%d prm=%x rail=%d swr=%x link=%x slaves=%x id=%x/%x efuse=%x scp=%x txclk=%x vaclk=%x irq=%x params=%x rdto=%d ms=%d",
+    snprintf(row, sizeof row, boot_log_dc_fmt_27,
              native_mic_stats[0], native_mic_stats[1], native_mic_stats[2], native_mic_stats[3], native_mic_stats[4], native_mic_stats[5],
              native_mic_stats[6], native_mic_stats[7], native_mic_stats[8], native_mic_stats[9], native_mic_stats[10], native_mic_stats[11],
              native_mic_stats[12], native_mic_stats[13], native_mic_stats[14], native_mic_stats[15]);
     at = put(out, at, cap, row, sizeof row);
     if (&native_mic_capture && native_mic_capture[0]) {
-      snprintf(row, sizeof row, "[mic capture] st=%d status=%d asked=%d back=%d bytes=%d peak=%d mean=%d nonzero=%d", native_mic_capture[0],
+      snprintf(row, sizeof row, boot_log_dc_fmt_28, native_mic_capture[0],
                native_mic_capture[1], native_mic_capture[2], native_mic_capture[3], native_mic_capture[4], native_mic_capture[5],
                native_mic_capture[6], native_mic_capture[7]);
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_mic_regs) {
-      snprintf(row, sizeof row, "[mic regs] tx %x %x %x %x va %x %x %x swr %x %x %x %x %x %x %x pin %x slew %x", native_mic_regs[0], native_mic_regs[1],
+      snprintf(row, sizeof row, boot_log_dc_fmt_29, native_mic_regs[0], native_mic_regs[1],
                native_mic_regs[2], native_mic_regs[3], native_mic_regs[4], native_mic_regs[5], native_mic_regs[6], native_mic_regs[7], native_mic_regs[8],
                native_mic_regs[9], native_mic_regs[10], native_mic_regs[11], native_mic_regs[12], native_mic_regs[13], native_mic_regs[14], native_mic_regs[15]);
       at = put(out, at, cap, row, sizeof row);
