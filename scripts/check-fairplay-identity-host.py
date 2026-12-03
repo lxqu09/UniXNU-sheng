@@ -29,6 +29,17 @@ int main(int argc, char **argv) {
     assert(!sheng_fp_key_wanted(""));
     assert(!sheng_fp_key_wanted(NULL));
 
+    /* Public platform serial exposes only root serial-number when platform-serial=1; product-id/unique-device-id stay private. */
+    assert(sheng_fp_public_serial("serial-number", 1, 1) == 1);
+    assert(sheng_fp_public_serial("serial-number", 1, 0) == 0);
+    assert(sheng_fp_public_serial("serial-number", 0, 1) == 0);
+    assert(sheng_fp_public_serial("product-id", 1, 1) == 0);
+    assert(sheng_fp_public_serial("product-id", 0, 1) == 0);
+    assert(sheng_fp_public_serial("unique-device-id", 1, 1) == 0);
+    assert(sheng_fp_public_serial("unique-device-id", 0, 1) == 0);
+    assert(sheng_fp_public_serial("IOPlatformSerialNumber", 1, 1) == 0);
+    assert(sheng_fp_public_serial(NULL, 1, 1) == 0);
+
     /* Only FairPlayIOKit gets an answer; serial-number only on the device-tree root. */
     char name[64];
     memset(name, 0, sizeof name);
@@ -93,13 +104,15 @@ def main() -> None:
     source = (PACKAGE / 'FairPlayIdentity.cpp').read_text()
     # The kernel side answers only inside its gates, in this order of cost.
     for marker in ('extern "C" OSObject *unixnu_dt_property_fallback(', 'sheng_fp_key_wanted(key)', 'preemption_enabled()',
+                   'sheng_fp_public_serial(key,', '"platform-serial"',
                    'OSKextGetLoadedKextSummaryForAddress(caller, &summary)', 'sheng_fp_answer_for(key,',
                    'OSDynamicCast(IOPlatformExpertDevice, entry)', '"fp-identity"', 'SecureDTLookupEntry(',
                    '"unique-chip-id"', 'OSCompareAndSwapPtr(', 'SHA256_Final(', 'sheng_fp_product_id,'):
         require(marker in source, f'FairPlayIdentity.cpp lacks {marker!r}')
     order = [source.index(m) for m in ('sheng_fp_key_wanted(key)', 'preemption_enabled()',
+                                       'sheng_fp_public_serial(key,',
                                        'OSKextGetLoadedKextSummaryForAddress(caller, &summary)')]
-    require(order == sorted(order), 'FairPlayIdentity.cpp checks the key, then preemption, then the kext summary')
+    require(order == sorted(order), 'FairPlayIdentity.cpp checks key, preemption, public serial, then kext summary')
     require('IOLog(' not in source and 'fromPath(' not in source, 'FairPlayIdentity.cpp must not log or take the registry lock')
     build = (ROOT / 'scripts/build-gop-legacy-display-27.py').read_text()
     for marker in ("compile_cpp(KITS / 'FairPlayIdentity.cpp', AES_OUT / 'FairPlayIdentity.o'",

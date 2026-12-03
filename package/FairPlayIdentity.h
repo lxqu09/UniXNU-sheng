@@ -32,6 +32,14 @@ static inline int sheng_fp_key_wanted(const char *key)
     return key && (!strcmp(key, "serial-number") || !strcmp(key, "unique-device-id") || !strcmp(key, "product-id"));
 }
 
+// When platform-serial=1 (default on macOS), allow core-kernel IOPlatformExpertDevice::configureDefaults() and other root
+// lookups to read the deterministic 10-char randomized serial-number so XNU publishes IOPlatformSerialNumber for apsd/IDS.
+// unique-device-id and K114cAP's product-id remain strictly FairPlayIOKit-only so MobileGestalt never turns on Photos HDR.
+static inline int sheng_fp_public_serial(const char *key, int entry_is_root, int platform_serial_enabled)
+{
+    return platform_serial_enabled != 0 && entry_is_root != 0 && key && !strcmp(key, "serial-number");
+}
+
 // The answer for a lookup of KEY on an entry (the device-tree root or not) by a caller in the kext BUNDLE (a name buffer of
 // CAPACITY bytes, as OSKextLoadedKextSummary.name; NULL when the caller is in no loaded kext).
 static inline enum sheng_fp_answer sheng_fp_answer_for(const char *key, int entry_is_root, const char *bundle,

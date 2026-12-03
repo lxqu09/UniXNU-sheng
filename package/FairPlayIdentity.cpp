@@ -4,9 +4,11 @@
 // /product product-id (K114cAP's, a model constant kept out of the device tree for Photos' sake). Without them FairPlayIOKit's
 // _getDeviceProperty reports -42651 (FairPlayUtilities.cpp:44) on the first FairPlay Streaming key request
 // (kern.unixnu_dt_miss: cd42 unique-device-id and serial-number, cd43 product-id). The XNU patch iokit-dt-property-miss-report.patch asks unixnu_dt_property_fallback when
-// IORegistryEntry::getProperty(const char *) misses. Only a caller inside com.apple.driver.FairPlayIOKit gets an answer, so the
-// values never reach user space: no IOPlatformSerialNumber, nothing in ioreg. The values are SHA-256(label || /chosen
-// unique-chip-id), as SoftwareAES derives its keys (FairPlayIdentity.h). fp-identity=0 turns it off.
+// IORegistryEntry::getProperty(const char *) misses. With platform-serial=1 (default on macOS), root IOPlatformExpertDevice
+// lookups of serial-number (including IOPlatformExpertDevice::configureDefaults()) receive the deterministic 10-char serial
+// so XNU publishes IOPlatformSerialNumber for apsd/IDS, while unique-device-id and product-id stay strictly FairPlayIOKit-only.
+// The values are SHA-256(label || /chosen unique-chip-id), as SoftwareAES derives its keys (FairPlayIdentity.h).
+// fp-identity=0 turns all answers off; platform-serial=0 restricts serial-number back to FairPlayIOKit only.
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IORegistryEntry.h>
 #include <libkern/OSAtomic.h>
@@ -29,6 +31,19 @@ bool enabled()
     if (cached < 0) {
         unsigned value = 1;
         if (!PE_parse_boot_argn("fp-identity", &value, sizeof value)) {
+            value = 1;
+        }
+        cached = value ? 1 : 0;
+    }
+    return cached > 0;
+}
+
+bool platformSerialEnabled()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        unsigned value = 1;
+        if (!PE_parse_boot_argn("platform-serial", &value, sizeof value)) {
             value = 1;
         }
         cached = value ? 1 : 0;
@@ -104,11 +119,14 @@ extern "C" OSObject *unixnu_dt_property_fallback(const IORegistryEntry *entry, c
     if (!entry || !caller || !sheng_fp_key_wanted(key) || !preemption_enabled() || !enabled()) {
         return nullptr;
     }
+    const int isRoot = OSDynamicCast(IOPlatformExpertDevice, entry) != nullptr;
+    if (sheng_fp_public_serial(key, isRoot, platformSerialEnabled() ? 1 : 0)) {
+        return answer(SHENG_FP_SERIAL);
+    }
     OSKextLoadedKextSummary summary;
     if (OSKextGetLoadedKextSummaryForAddress(caller, &summary) != KERN_SUCCESS) {
         return nullptr;
     }
-    const enum sheng_fp_answer kind =
-        sheng_fp_answer_for(key, OSDynamicCast(IOPlatformExpertDevice, entry) != nullptr, summary.name, sizeof summary.name);
+    const enum sheng_fp_answer kind = sheng_fp_answer_for(key, isRoot, summary.name, sizeof summary.name);
     return kind == SHENG_FP_NONE ? nullptr : answer(kind);
 }
