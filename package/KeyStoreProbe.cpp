@@ -66,6 +66,23 @@ int native_aks_per_user_not_found(void) {
     }
     return cached;
 }
+// On macOS, aks_lock_device (sel 8/32) latches a soft screen-lock flag so loginwindow's null-passcode check on wake
+// presents the Lock Screen login UI instead of dropping straight to the desktop; aks-screen-lock=0 disables it.
+int native_aks_soft_screen_lock(void) {
+    static int cached = -2;
+    if (cached == -2) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        int mode = 1;
+#else
+        int mode = 0;
+#endif
+        unsigned value = 0;
+        if (PE_parse_boot_argn("aks-screen-lock", &value, sizeof(value)))
+            mode = (value != 0) ? 1 : 0;
+        cached = mode;
+    }
+    return cached;
+}
 static void aks_publish(void) {
     // Slot 0: counters; slot 1: selector:count tokens ('e' = the last answer was an error). Slots 2-3 belong to the Data store.
     char row[48];

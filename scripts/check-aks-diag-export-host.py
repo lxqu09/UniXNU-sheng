@@ -258,6 +258,7 @@ extern struct sheng_aks_ring_entry native_aks_ring[SHENG_AKS_DIAG_RING];
 bool native_aks_state_enabled(void);
 uint32_t native_aks_lock_state(void);
 int native_aks_per_user_not_found(void);
+int native_aks_soft_screen_lock(void);
 void native_aks_opened(void);
 void native_aks_call(uint32_t selector, int32_t result);
 void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result);
@@ -291,8 +292,10 @@ extern "C" bool PE_parse_boot_argn(const char *name, void *arg, int max_len) {
 int main() {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     assert(native_aks_per_user_not_found() == 1);
+    assert(native_aks_soft_screen_lock() == 1);
 #else
     assert(native_aks_per_user_not_found() == 0);
+    assert(native_aks_soft_screen_lock() == 0);
 #endif
     assert(native_aks_state_enabled());
     assert(native_aks_lock_state() == 3);
@@ -359,12 +362,13 @@ extern "C" {{
 kmod_info_t g_kernel_kmod_info = {{"kern"}};
 char boot_progress_ext[8][48];
 int native_aks_per_user_not_found(void);
+int native_aks_soft_screen_lock(void);
 int proc_selfpid(void) {{ return 1; }}
 void stub_keyevents_init(void) __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
 void stub_keyevents_init(void) {{}}
 class IOService *native_keyevents_allocate(void) {{ return nullptr; }}
 bool PE_parse_boot_argn(const char *name, void *arg, int max_len) {{
-    if (strcmp(name, "aks-user-notfound") == 0 && max_len >= 4) {{
+    if ((strcmp(name, "aks-user-notfound") == 0 || strcmp(name, "aks-screen-lock") == 0) && max_len >= 4) {{
         unsigned v = {arg_val}u;
         memcpy(arg, &v, 4);
         return true;
@@ -374,6 +378,7 @@ bool PE_parse_boot_argn(const char *name, void *arg, int max_len) {{
 }}
 int main() {{
     assert(native_aks_per_user_not_found() == {expected});
+    assert(native_aks_soft_screen_lock() == {expected});
     return 0;
 }}
 ''')
