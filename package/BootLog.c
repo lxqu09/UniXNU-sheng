@@ -76,6 +76,38 @@ static const char boot_log_dc_fmt_26[] __attribute__((section("__DATA_CONST,__co
 static const char boot_log_dc_fmt_27[] __attribute__((section("__DATA_CONST,__const"))) = "[mic] st=%d prm=%x rail=%d swr=%x link=%x slaves=%x id=%x/%x efuse=%x scp=%x txclk=%x vaclk=%x irq=%x params=%x rdto=%d ms=%d";
 static const char boot_log_dc_fmt_28[] __attribute__((section("__DATA_CONST,__const"))) = "[mic capture] st=%d status=%d asked=%d back=%d bytes=%d peak=%d mean=%d nonzero=%d";
 static const char boot_log_dc_fmt_29[] __attribute__((section("__DATA_CONST,__const"))) = "[mic regs] tx %x %x %x %x va %x %x %x swr %x %x %x %x %x %x %x pin %x slew %x";
+static const char boot_log_dc_fmt_30[] __attribute__((section("__DATA_CONST,__const"))) = "[timebase] frequency=%llu physical=%llu virtual=%llu absolute=%llu second=%llu scale=%u/%u";
+static const char boot_log_dc_fmt_31[] __attribute__((section("__DATA_CONST,__const"))) = "D st=%u hdr=%u gpt=%x/%x lba=%llx pres=%llu ld=%llu wr=%llu cm=%llu er=%llu pages=%llu";
+static const char boot_log_dc_fmt_32[] __attribute__((section("__DATA_CONST,__const"))) = "DIO wb=%u rd=%llu/%lluM/%llums wr=%llu/%lluM/%llums gate=%llums max=%lluus fl=%llu/%llums/%llu tf=%llu";
+static const char boot_log_dc_fmt_33[] __attribute__((section("__DATA_CONST,__const"))) = "A files=%d wr=%d same=%d fail=%d err=%d mount=%d/%d mount2=%d/%d mount3=%d/%d mount4=%d/%d mount5=%d/%d";
+static const char boot_log_dc_fmt_34[] __attribute__((section("__DATA_CONST,__const"))) = "K st=%d err=%x se=%x rom=%x fw=%dms irq=%d fr=%d rep=%x att=%x hall=%x en=%d i2c=%d/%x bus=%d cmd=%d auth=%x palm=%d";
+static const char boot_log_dc_fmt_35[] __attribute__((section("__DATA_CONST,__const"))) = "KP reports=%u idle=%u fingers=%u mixed=%u palms=%u/%u/%u beyond=%u more=%u pairs=%u travel=%u x%d-%d y%d-%d kept=%u";
+static const char boot_log_dc_fmt_36[] __attribute__((section("__DATA_CONST,__const"))) = "L st=%d req=%d lvl=%d a=%d b=%d xerr=%d irq=%x ea=%x eb=%x err=%d goal=%d fade=%d";
+static const char boot_log_dc_fmt_37[] __attribute__((section("__DATA_CONST,__const"))) = "[idle] cleared=%u refused=%u enter=%u/%u/%u/%u/%u/%u/%u/%u disallowed=%u/%u/%u/%u/%u/%u/%u/%u";
+static const char boot_log_dc_fmt_38[] __attribute__((section("__DATA_CONST,__const"))) = "[cs sha] E %lluM/%llums/%llucpu P %lluM/%llums/%llucpu chunks %lu %llums record %llums";
+static const char boot_log_dc_fmt_39[] __attribute__((section("__DATA_CONST,__const"))) = "REJ acc=%u rej=%u r=%u st=%x/%x/%x op=%x/%x/%x wh=%ux%u s=%llx/%llx/%llx/%llx cls=%.24s";
+static const char boot_log_dc_fmt_40[] __attribute__((section("__DATA_CONST,__const"))) = "REJ2 rect0=%u,%u,%u,%u rect1=%u,%u,%u,%u surf %llux%llu fmt=%08llx planes=%llu stride=%llu alloc=%llu len=%llu";
+static const char boot_log_dc_fmt_41[] __attribute__((section("__DATA_CONST,__const"))) = "[vm %s] n=%llu us: observe=%llu %s=%llu batch=%llu %s=%llu %s=%llu max=%llu MiB=%llu";
+static const char boot_log_dc_fmt_42[] __attribute__((section("__DATA_CONST,__const"))) = "[bo sizes] count/MiB: <=64K %u/%u | <=1M %u/%u | <=4M %u/%u | <=16M %u/%u | <=64M %u/%u | larger %u/%u";
+static const char boot_log_dc_fmt_43[] __attribute__((section("__DATA_CONST,__const"))) = "[gpu fault place] %.20s far %llx | below %llx %lluK past end %lld | next %llx";
+static const char boot_log_dc_fmt_44[] __attribute__((section("__DATA_CONST,__const"))) = "[gpu cp image] %x %x %x %x %x %x %x %x k%u | %x %x %x %x %x %x %x %x k%u | far %x:%x fsynr %x after %x";
+static const char boot_log_dc_fmt_45[] __attribute__((section("__DATA_CONST,__const"))) = "[gpu windows] ovf %u/%uK/%uM %u/%uK/%uM %u/%uK/%uM %u/%uK/%uM | mount fail stage %u st %x qbase %u n %u";
+static const char boot_log_dc_fmt_46[] __attribute__((section("__DATA_CONST,__const"))) = "[coherence] %.110s | on=%u skipped map=%u unmap=%u submit=%u complete=%u | fence pauses slept=%llu spun=%llu timed out=%llu";
+static const char boot_log_dc_fmt_47[] __attribute__((section("__DATA_CONST,__const"))) = "[touch edge] installed=%u contacts=%u from_edge=%u skipped=%u install=%u/%u/%u";
+static const char boot_log_dc_fmt_48[] __attribute__((section("__DATA_CONST,__const"))) = "[submit us] n=%llu validate=%llu audit=%llu publish=%llu log=%llu ring=%llu total=%llu";
+static const char boot_log_dc_fmt_49[] __attribute__((section("__DATA_CONST,__const"))) = "[cpu throttle] busy/throttled windows, lowest MHz: d0 %u/%u %u | d1 %u/%u %u | d2 %u/%u %u";
+static const char boot_log_dc_fmt_50[] __attribute__((section("__DATA_CONST,__const"))) = "[touch doze] requests=%u refused=%u wakes after the last=%u last frame type=%u";
+static const char boot_log_dc_fmt_51[] __attribute__((section("__DATA_CONST,__const"))) = "[export] pieces=%u refused=%u generation=%u bytes=%u | complete generation=%u bytes=%u";
+static const char boot_log_dc_fmt_52[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi] st=%d v8=%x v0=%x gdsc=%x off=%x gpio=%06x ltssm=%x id=%08x lnk=%08x phy=%x";
+static const char boot_log_dc_fmt_53[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-pmic] arb=%x apids=%u regs=%u/%u gpio3=%x before=%08x.%08x.%08x write=%x after=%08x.%08x.%08x";
+static const char boot_log_dc_fmt_54[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-rails] cmd-db addresses ldob15 smpg6 smpg4 smpe4 smpg5 smpg2: %x %x %x %x %x %x";
+static const char boot_log_dc_fmt_55[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-rails] enabled-by-pmic-read=%x looked-at=%x last-wait-ms=%u total-ms=%u";
+static const char boot_log_dc_fmt_56[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-1v8] before: %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x";
+static const char boot_log_dc_fmt_57[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-1v8] after: %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x";
+static const char boot_log_dc_fmt_58[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-smmu] gfsr=%x gfsynr0=%x cb-fsr=%x far=%x.%x fsynr0=%x sctlr=%x tcr=%x ttbr0=%x cbar=%x";
+static const char boot_log_dc_fmt_59[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-chip] ltssm=%x hotrst=%x cookie=%x warm=%x warm-after=%x cause=%x global-before=%x after=%x mhistatus=%x->%x ee=%x aspm-ctl=%x msi-ctl=%x";
+static const char boot_log_dc_fmt_60[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-pon] ppid/owner=%x bytes08..27=%08x %08x %08x %08x %08x %08x %08x %08x sn7=%08x sid=%08x";
+static const char boot_log_dc_fmt_61[] __attribute__((section("__DATA_CONST,__const"))) = "[wifi-mhi-ms] smmu-substep=%u last-smmu-access=%x buffers=%u found=%u read=%u smmu=%u sbl=%u ctx=%u end=%u";
 
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 extern void boot_cache_loader_log_capture(unsigned) __attribute__((weak_import));
@@ -746,7 +778,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     __asm__ volatile("mrs %0,cntfrq_el0\n\tmrs %1,cntvct_el0" : "=r"(frequency), "=r"(virtual_counter));
     nanoseconds_to_absolutetime(1000000000ULL, &second);
     char row[256];
-    snprintf(row, sizeof row, "[timebase] frequency=%llu physical=%llu virtual=%llu absolute=%llu second=%llu scale=%u/%u",
+    snprintf(row, sizeof row, boot_log_dc_fmt_30,
              (unsigned long long)frequency, (unsigned long long)log_ticks(), (unsigned long long)virtual_counter,
              (unsigned long long)mach_absolute_time(), (unsigned long long)second,
              &ml_timebase_scale_num ? ml_timebase_scale_num : 0, &ml_timebase_scale_den ? ml_timebase_scale_den : 0);
@@ -785,7 +817,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // The Data store's counters (NativeRamBlock), a row of their own: the ext slots they once shared are taken by other kits.
   if (&native_data_persist_state && native_data_persist_state) {
     char row[400];
-    snprintf(row, sizeof row, "D st=%u hdr=%u gpt=%x/%x lba=%llx pres=%llu ld=%llu wr=%llu cm=%llu er=%llu pages=%llu", native_data_persist_state,
+    snprintf(row, sizeof row, boot_log_dc_fmt_31, native_data_persist_state,
              native_data_persist_header, native_data_persist_gpt, native_data_persist_gpt_after, (unsigned long long)native_data_persist_first_lba,
              (unsigned long long)native_data_persist_present, (unsigned long long)native_data_persist_loaded, (unsigned long long)native_data_persist_writes,
              (unsigned long long)native_data_persist_syncs, (unsigned long long)native_data_persist_errors, (unsigned long long)native_data_persist_pages);
@@ -797,7 +829,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
 #define BL_MS(t) ((unsigned long long)boot_mach_ms(t))
 #define BL_US(t) ((unsigned long long)boot_mach_us(t))
       char io[560];
-      int n = snprintf(io, sizeof io, "DIO wb=%u rd=%llu/%lluM/%llums wr=%llu/%lluM/%llums gate=%llums max=%lluus fl=%llu/%llums/%llu tf=%llu",
+      int n = snprintf(io, sizeof io, boot_log_dc_fmt_32,
                native_data_write_back, (unsigned long long)native_data_io_reads, (unsigned long long)(native_data_io_read_bytes >> 20),
                BL_MS(native_data_io_read_ticks), (unsigned long long)native_data_io_writes, (unsigned long long)(native_data_io_write_bytes >> 20),
                BL_MS(native_data_io_write_ticks), BL_MS(native_data_io_gate_ticks), BL_US(native_data_io_max_ticks),
@@ -835,7 +867,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // server plug-in.
   if (&native_gpu_addon_files && &native_gpu_addon_stage) {
     char row[180];
-    snprintf(row, sizeof row, "A files=%d wr=%d same=%d fail=%d err=%d mount=%d/%d mount2=%d/%d mount3=%d/%d mount4=%d/%d mount5=%d/%d",
+    snprintf(row, sizeof row, boot_log_dc_fmt_33,
              native_gpu_addon_files,
              native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed, native_gpu_addon_error, native_gpu_addon_stage,
              native_gpu_addon_status, native_gpu_addon2_stage, native_gpu_addon2_status, &native_gpu_addon3_stage ? native_gpu_addon3_stage : 0,
@@ -906,7 +938,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // starts, reports, failed reports, outputs, feature reads, last failure; the cover's accelerometer; the touchpad's raw coordinate range.
   if (&native_keyboard_stats) {
     char row[240];
-    int n = snprintf(row, sizeof row, "K st=%d err=%x se=%x rom=%x fw=%dms irq=%d fr=%d rep=%x att=%x hall=%x en=%d i2c=%d/%x bus=%d cmd=%d auth=%x palm=%d",
+    int n = snprintf(row, sizeof row, boot_log_dc_fmt_34,
                      native_keyboard_stats[0], native_keyboard_stats[1], native_keyboard_stats[2], native_keyboard_stats[3], native_keyboard_stats[4],
                      native_keyboard_stats[5], native_keyboard_stats[6], native_keyboard_stats[7], native_keyboard_stats[8], native_keyboard_stats[9],
                      native_keyboard_stats[10], native_keyboard_stats[11], native_keyboard_stats[13], native_keyboard_stats[12],
@@ -955,7 +987,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   if (&native_keyboard_census && native_keyboard_census.reports) {
     const struct wn8030_census *c = &native_keyboard_census;
     char row[200];
-    snprintf(row, sizeof row, "KP reports=%u idle=%u fingers=%u mixed=%u palms=%u/%u/%u beyond=%u more=%u pairs=%u travel=%u x%d-%d y%d-%d kept=%u",
+    snprintf(row, sizeof row, boot_log_dc_fmt_35,
              c->reports, c->idle, c->fingers, c->mixed, c->palms[0], c->palms[1], c->palms[2], c->beyond, c->more, c->palm_pairs, c->palm_travel,
              c->palm_x[0], c->palm_x[1], c->palm_y[0], c->palm_y[1], c->samples);
     at = put(out, at, cap, row, sizeof row);
@@ -970,7 +1002,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // both drivers at start, transfer errors, last failed M_IRQ status, both engines' protocol and clock configuration, last error.
   if (&native_backlight_stats) {
     char row[150];
-    snprintf(row, sizeof row, "L st=%d req=%d lvl=%d a=%d b=%d xerr=%d irq=%x ea=%x eb=%x err=%d goal=%d fade=%d", native_backlight_stats[0],
+    snprintf(row, sizeof row, boot_log_dc_fmt_36, native_backlight_stats[0],
              native_backlight_stats[1], native_backlight_stats[2], native_backlight_stats[3], native_backlight_stats[4], native_backlight_stats[5],
              native_backlight_stats[6], native_backlight_stats[7], native_backlight_stats[8], native_backlight_stats[9],
              &native_backlight_request ? native_backlight_request[0] : -1, &native_backlight_request ? native_backlight_request[1] : -1);
@@ -1043,7 +1075,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   if (&sheng_idle_enter) {
     char row[160];
-    snprintf(row, sizeof row, "[idle] cleared=%u refused=%u enter=%u/%u/%u/%u/%u/%u/%u/%u disallowed=%u/%u/%u/%u/%u/%u/%u/%u",
+    snprintf(row, sizeof row, boot_log_dc_fmt_37,
              sheng_idle_sigp_cleared, sheng_idle_sigp_refused, sheng_idle_enter[0], sheng_idle_enter[1], sheng_idle_enter[2], sheng_idle_enter[3],
              sheng_idle_enter[4], sheng_idle_enter[5], sheng_idle_enter[6], sheng_idle_enter[7], sheng_idle_disallowed[0], sheng_idle_disallowed[1],
              sheng_idle_disallowed[2], sheng_idle_disallowed[3], sheng_idle_disallowed[4], sheng_idle_disallowed[5], sheng_idle_disallowed[6],
@@ -1097,7 +1129,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     absolutetime_to_nanoseconds(cs_native4k_chunk_ticks, &chunk_ns);
     absolutetime_to_nanoseconds(cs_native4k_record_ticks, &record_ns);
     char row[160];
-    snprintf(row, sizeof row, "[cs sha] E %lluM/%llums/%llucpu P %lluM/%llums/%llucpu chunks %lu %llums record %llums",
+    snprintf(row, sizeof row, boot_log_dc_fmt_38,
              (unsigned long long)(cs_native4k_digest_bytes[0] >> 20), (unsigned long long)(wall_ns[0] / 1000000),
              (unsigned long long)(cpu_ns[0] / 1000000), (unsigned long long)(cs_native4k_digest_bytes[1] >> 20),
              (unsigned long long)(wall_ns[1] / 1000000), (unsigned long long)(cpu_ns[1] / 1000000), cs_native4k_chunks_made,
@@ -1106,14 +1138,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   if (log_display_on && &native_legacy_swap_rejected_count && native_legacy_swap_rejected_count) {
     char row[220];
-    snprintf(row, sizeof row, "REJ acc=%u rej=%u r=%u st=%x/%x/%x op=%x/%x/%x wh=%ux%u s=%llx/%llx/%llx/%llx cls=%.24s",
+    snprintf(row, sizeof row, boot_log_dc_fmt_39,
              native_legacy_swap_accepted_count, native_legacy_swap_rejected_count, native_legacy_rej_reason, native_legacy_rej_state[0],
              native_legacy_rej_state[1], native_legacy_rej_state[2], native_legacy_rej_options[0], native_legacy_rej_options[1],
              native_legacy_rej_options[2], native_legacy_rej_size[0], native_legacy_rej_size[1],
              (unsigned long long)native_legacy_rej_surfaces[0], (unsigned long long)native_legacy_rej_surfaces[1],
              (unsigned long long)native_legacy_rej_surfaces[2], (unsigned long long)native_legacy_rej_surfaces[3], native_legacy_rej_class);
     at = put(out, at, cap, "[swap rejected]", 16); at = put(out, at, cap, row, sizeof row);
-    snprintf(row, sizeof row, "REJ2 rect0=%u,%u,%u,%u rect1=%u,%u,%u,%u surf %llux%llu fmt=%08llx planes=%llu stride=%llu alloc=%llu len=%llu",
+    snprintf(row, sizeof row, boot_log_dc_fmt_40,
              native_legacy_rej_rects[0][0], native_legacy_rej_rects[0][1], native_legacy_rej_rects[0][2], native_legacy_rej_rects[0][3],
              native_legacy_rej_rects[1][0], native_legacy_rej_rects[1][1], native_legacy_rej_rects[1][2], native_legacy_rej_rects[1][3],
              (unsigned long long)native_legacy_rej_surface[0], (unsigned long long)native_legacy_rej_surface[1],
@@ -1264,7 +1296,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       if (!p[0]) continue;
       // NativeAdrenoVm.cpp's phase slots: 1 route check, 2 cache maintenance, 3 table transaction, 4 the mapping order, 5 the map's
       // checks before it (its preflight) or the unmap's retirement.
-      snprintf(row, sizeof row, "[vm %s] n=%llu us: observe=%llu %s=%llu batch=%llu %s=%llu %s=%llu max=%llu MiB=%llu", k ? "unmap" : "map",
+      snprintf(row, sizeof row, boot_log_dc_fmt_41, k ? "unmap" : "map",
                (unsigned long long)p[0], (unsigned long long)p[1], k ? "acquire" : "publish", (unsigned long long)p[2], (unsigned long long)p[3],
                k ? "erase" : "insert", (unsigned long long)p[4], k ? "retire" : "preflight", (unsigned long long)p[5], (unsigned long long)p[6],
                (unsigned long long)(p[7] >> 20));
@@ -1303,7 +1335,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       }
       at = put(out, at, cap, owners, sizeof owners);
       char sizes[200];
-      snprintf(sizes, sizeof sizes, "[bo sizes] count/MiB: <=64K %u/%u | <=1M %u/%u | <=4M %u/%u | <=16M %u/%u | <=64M %u/%u | larger %u/%u",
+      snprintf(sizes, sizeof sizes, boot_log_dc_fmt_42,
                native_adreno_bo_sizes[0][0], native_adreno_bo_sizes[0][1] >> 10, native_adreno_bo_sizes[1][0], native_adreno_bo_sizes[1][1] >> 10,
                native_adreno_bo_sizes[2][0], native_adreno_bo_sizes[2][1] >> 10, native_adreno_bo_sizes[3][0], native_adreno_bo_sizes[3][1] >> 10,
                native_adreno_bo_sizes[4][0], native_adreno_bo_sizes[4][1] >> 10, native_adreno_bo_sizes[5][0], native_adreno_bo_sizes[5][1] >> 10);
@@ -1510,7 +1542,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     // at or below it (start, KiB) and how far past that mapping's end the address is, and the next mapping's start.
     if (&native_adreno_fault_place && native_adreno_fault_place[3]) {
       const uint64_t start = native_adreno_fault_place[0], bytes = native_adreno_fault_place[1], at_ = native_adreno_fault_place[3];
-      snprintf(row, sizeof row, "[gpu fault place] %.20s far %llx | below %llx %lluK past end %lld | next %llx", native_adreno_fault_owner,
+      snprintf(row, sizeof row, boot_log_dc_fmt_43, native_adreno_fault_owner,
                (unsigned long long)at_, (unsigned long long)start, (unsigned long long)(bytes >> 10),
                start ? (long long)(at_ - (start + bytes)) : 0LL, (unsigned long long)native_adreno_fault_place[2]);
       at = put(out, at, cap, row, sizeof row);
@@ -1521,7 +1553,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   if (log_gpu_on && (&native_adreno_cp_image)) {
     char row[300];
     const volatile uint32_t *v = native_adreno_cp_image;
-    snprintf(row, sizeof row, "[gpu cp image] %x %x %x %x %x %x %x %x k%u | %x %x %x %x %x %x %x %x k%u | far %x:%x fsynr %x after %x",
+    snprintf(row, sizeof row, boot_log_dc_fmt_44,
              v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[16], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[17],
              v[19], v[18], v[20], v[21]);
     at = put(out, at, cap, row, sizeof row);
@@ -1530,7 +1562,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // space, 2 core open, 3 window scope; status; queue base; count), then one line per process other than the render server: why its Metal device failed.
   if (log_gpu_on && (&native_adreno_window_overflow && &native_adreno_mount_fail)) {
     char row[300];
-    snprintf(row, sizeof row, "[gpu windows] ovf %u/%uK/%uM %u/%uK/%uM %u/%uK/%uM %u/%uK/%uM | mount fail stage %u st %x qbase %u n %u",
+    snprintf(row, sizeof row, boot_log_dc_fmt_45,
              native_adreno_window_overflow[0][0], native_adreno_window_overflow[0][1], native_adreno_window_overflow[0][2],
              native_adreno_window_overflow[1][0], native_adreno_window_overflow[1][1], native_adreno_window_overflow[1][2],
              native_adreno_window_overflow[2][0], native_adreno_window_overflow[2][1], native_adreno_window_overflow[2][2],
@@ -1553,7 +1585,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // The IO-coherence proof (GpuPowerProbe coherenceProbe) and the maintenance passes it saved: map, unmap, submission, completion.
   if (log_gpu_on && (&native_gpu_coherence_row && native_gpu_coherence_row[0])) {
     char row[300];
-    snprintf(row, sizeof row, "[coherence] %.110s | on=%u skipped map=%u unmap=%u submit=%u complete=%u | fence pauses slept=%llu spun=%llu timed out=%llu",
+    snprintf(row, sizeof row, boot_log_dc_fmt_46,
              native_gpu_coherence_row,
              &native_adreno_io_coherent ? native_adreno_io_coherent : 0, &native_adreno_coherent_skips ? native_adreno_coherent_skips[0] : 0,
              &native_adreno_coherent_skips ? native_adreno_coherent_skips[1] : 0, &native_adreno_coherent_skips ? native_adreno_coherent_skips[2] : 0,
@@ -1573,7 +1605,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   if (&native_touch_edge_stats) {
     char row[128];
     // install: outcome (1 another class, 2 a slot did not check out, 3 installed), slots copied, first slot that did not check out.
-    snprintf(row, sizeof row, "[touch edge] installed=%u contacts=%u from_edge=%u skipped=%u install=%u/%u/%u", native_touch_edge_stats[0],
+    snprintf(row, sizeof row, boot_log_dc_fmt_47, native_touch_edge_stats[0],
              native_touch_edge_stats[1], native_touch_edge_stats[2], native_touch_edge_stats[3],
              &native_touch_edge_install ? native_touch_edge_install[0] : 0, &native_touch_edge_install ? native_touch_edge_install[1] : 0,
              &native_touch_edge_install ? native_touch_edge_install[2] : 0);
@@ -1672,7 +1704,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     if (&native_adreno_submit_us && native_adreno_submit_us[0]) {
       const volatile uint64_t *u = native_adreno_submit_us;
       char us[240];
-      snprintf(us, sizeof us, "[submit us] n=%llu validate=%llu audit=%llu publish=%llu log=%llu ring=%llu total=%llu", (unsigned long long)u[0],
+      snprintf(us, sizeof us, boot_log_dc_fmt_48, (unsigned long long)u[0],
                (unsigned long long)u[1], (unsigned long long)u[2], (unsigned long long)u[3], (unsigned long long)u[4], (unsigned long long)u[5],
                (unsigned long long)u[6]);
       at = put(out, at, cap, us, sizeof us);
@@ -1762,7 +1794,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
       if (&native_cpufreq_throttle) {
         const volatile uint32_t *th = native_cpufreq_throttle;
-        snprintf(row, sizeof row, "[cpu throttle] busy/throttled windows, lowest MHz: d0 %u/%u %u | d1 %u/%u %u | d2 %u/%u %u",
+        snprintf(row, sizeof row, boot_log_dc_fmt_49,
                  th[0], th[1], th[2], th[3], th[4], th[5], th[6], th[7], th[8]);
         at = put(out, at, cap, row, sizeof row);
       }
@@ -1808,7 +1840,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, why, sizeof why);
     }
     if (&native_touch_doze && (native_touch_doze[0] || native_touch_doze[3])) {
-      snprintf(row, sizeof row, "[touch doze] requests=%u refused=%u wakes after the last=%u last frame type=%u", native_touch_doze[0],
+      snprintf(row, sizeof row, boot_log_dc_fmt_50, native_touch_doze[0],
                native_touch_doze[1], native_touch_doze[2], native_touch_doze[3]);
       at = put(out, at, cap, row, sizeof row);
     }
@@ -1824,7 +1856,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   if (log_gpu_on && (&native_adreno_export_stats && (native_adreno_export_stats[0] || native_adreno_export_stats[1]))) {
     char row[120];
-    snprintf(row, sizeof row, "[export] pieces=%u refused=%u generation=%u bytes=%u | complete generation=%u bytes=%u", native_adreno_export_stats[0],
+    snprintf(row, sizeof row, boot_log_dc_fmt_51, native_adreno_export_stats[0],
              native_adreno_export_stats[1], native_adreno_export_stats[2], native_adreno_export_stats[3], export_ready, export_ready_bytes);
     at = put(out, at, cap, row, sizeof row);
   }
@@ -1898,7 +1930,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // WiFi bring-up (WifiProbe.cpp): stage, GCC votes, PCIe0 GDSC, halted branches, WLAN_EN/SW_CTRL/PERST# pins, LTSSM, root port ID, link.
   if (&native_wifi_stats && native_wifi_stats[0]) {
     char row[400];
-    snprintf(row, sizeof row, "[wifi] st=%d v8=%x v0=%x gdsc=%x off=%x gpio=%06x ltssm=%x id=%08x lnk=%08x phy=%x", (int)native_wifi_stats[0],
+    snprintf(row, sizeof row, boot_log_dc_fmt_52, (int)native_wifi_stats[0],
              native_wifi_stats[1], native_wifi_stats[2], native_wifi_stats[3], native_wifi_stats[4], native_wifi_stats[5], native_wifi_stats[6],
              native_wifi_stats[7], native_wifi_stats[8], native_wifi_stats[9]);
     if (native_wifi_stats[0] >= 10 || (int)native_wifi_stats[0] <= -10)
@@ -1916,21 +1948,21 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       }
     if (&native_wifi_pmic && native_wifi_pmic[0]) {
       char row[260];
-      snprintf(row, sizeof row, "[wifi-pmic] arb=%x apids=%u regs=%u/%u gpio3=%x before=%08x.%08x.%08x write=%x after=%08x.%08x.%08x", native_wifi_pmic[0],
+      snprintf(row, sizeof row, boot_log_dc_fmt_53, native_wifi_pmic[0],
                native_wifi_pmic[1], native_wifi_pmic[2] & 0xffff, native_wifi_pmic[2] >> 16, native_wifi_pmic[3], native_wifi_pmic[4], native_wifi_pmic[5], native_wifi_pmic[6],
                native_wifi_pmic[10], native_wifi_pmic[7], native_wifi_pmic[8], native_wifi_pmic[9]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[wifi-rails] cmd-db addresses ldob15 smpg6 smpg4 smpe4 smpg5 smpg2: %x %x %x %x %x %x", native_wifi_pmic[11], native_wifi_pmic[12],
+      snprintf(row, sizeof row, boot_log_dc_fmt_54, native_wifi_pmic[11], native_wifi_pmic[12],
                native_wifi_pmic[13], native_wifi_pmic[14], native_wifi_pmic[15], native_wifi_pmic[16]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[wifi-rails] enabled-by-pmic-read=%x looked-at=%x last-wait-ms=%u total-ms=%u", native_wifi_pmic[22] & 0xff, native_wifi_pmic[22] >> 8 & 0xff,
+      snprintf(row, sizeof row, boot_log_dc_fmt_55, native_wifi_pmic[22] & 0xff, native_wifi_pmic[22] >> 8 & 0xff,
                native_wifi_pmic[22] >> 16, native_wifi_pmic[23]);
       at = put(out, at, cap, row, sizeof row);
       if (&native_wifi_ldo && (native_wifi_ldo[0] || native_wifi_ldo[12])) {
-        snprintf(row, sizeof row, "[wifi-1v8] before: %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x", native_wifi_ldo[0], native_wifi_ldo[1], native_wifi_ldo[2], native_wifi_ldo[3],
+        snprintf(row, sizeof row, boot_log_dc_fmt_56, native_wifi_ldo[0], native_wifi_ldo[1], native_wifi_ldo[2], native_wifi_ldo[3],
                  native_wifi_ldo[4], native_wifi_ldo[5], native_wifi_ldo[6], native_wifi_ldo[7], native_wifi_ldo[8], native_wifi_ldo[9], native_wifi_ldo[10], native_wifi_ldo[11]);
         at = put(out, at, cap, row, sizeof row);
-        snprintf(row, sizeof row, "[wifi-1v8] after: %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x", native_wifi_ldo[12], native_wifi_ldo[13], native_wifi_ldo[14], native_wifi_ldo[15],
+        snprintf(row, sizeof row, boot_log_dc_fmt_57, native_wifi_ldo[12], native_wifi_ldo[13], native_wifi_ldo[14], native_wifi_ldo[15],
                  native_wifi_ldo[16], native_wifi_ldo[17], native_wifi_ldo[18], native_wifi_ldo[19], native_wifi_ldo[20], native_wifi_ldo[21], native_wifi_ldo[22], native_wifi_ldo[23]);
         at = put(out, at, cap, row, sizeof row);
       }
@@ -1939,7 +1971,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                  native_wifi_cfg[16], native_wifi_cfg[0], native_wifi_cfg[1], native_wifi_cfg[2], native_wifi_cfg[3], native_wifi_cfg[4], native_wifi_cfg[5], native_wifi_cfg[6], native_wifi_cfg[7],
                  native_wifi_cfg[8], native_wifi_cfg[9], native_wifi_cfg[10], native_wifi_cfg[11], native_wifi_cfg[12], native_wifi_cfg[13], native_wifi_cfg[14], native_wifi_cfg[15], native_wifi_cfg[17]);
         at = put(out, at, cap, row, sizeof row);
-        snprintf(row, sizeof row, "[wifi-smmu] gfsr=%x gfsynr0=%x cb-fsr=%x far=%x.%x fsynr0=%x sctlr=%x tcr=%x ttbr0=%x cbar=%x", native_wifi_cfg[18], native_wifi_cfg[19], native_wifi_cfg[20], native_wifi_cfg[22], native_wifi_cfg[21], native_wifi_cfg[23], native_wifi_cfg[24], native_wifi_cfg[25], native_wifi_cfg[26], native_wifi_cfg[27]);
+        snprintf(row, sizeof row, boot_log_dc_fmt_58, native_wifi_cfg[18], native_wifi_cfg[19], native_wifi_cfg[20], native_wifi_cfg[22], native_wifi_cfg[21], native_wifi_cfg[23], native_wifi_cfg[24], native_wifi_cfg[25], native_wifi_cfg[26], native_wifi_cfg[27]);
         at = put(out, at, cap, row, sizeof row);
         snprintf(row, sizeof row, "[wifi-img] sum32(first 512K)=%u after=%u first-word=%08x size=%u", native_wifi_cfg[28], native_wifi_cfg[30], native_wifi_cfg[29], native_wifi_cfg[31]);
         at = put(out, at, cap, row, sizeof row);
@@ -1952,13 +1984,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
         at = put(out, at, cap, row, sizeof row);
       }
       if (&native_wifi_chip && native_wifi_chip[0]) {
-        snprintf(row, sizeof row, "[wifi-chip] ltssm=%x hotrst=%x cookie=%x warm=%x warm-after=%x cause=%x global-before=%x after=%x mhistatus=%x->%x ee=%x aspm-ctl=%x msi-ctl=%x",
+        snprintf(row, sizeof row, boot_log_dc_fmt_59,
                  native_wifi_chip[0], native_wifi_chip[1], native_wifi_chip[2], native_wifi_chip[3], native_wifi_chip[4], native_wifi_chip[5], native_wifi_chip[6], native_wifi_chip[7],
                  native_wifi_chip[8], native_wifi_chip[9], native_wifi_chip[10], native_wifi_chip[11], native_wifi_chip[12]);
         at = put(out, at, cap, row, sizeof row);
       }
       if (&native_wifi_pon && native_wifi_pon[0]) {
-        snprintf(row, sizeof row, "[wifi-pon] ppid/owner=%x bytes08..27=%08x %08x %08x %08x %08x %08x %08x %08x sn7=%08x sid=%08x", native_wifi_pon[0], native_wifi_pon[1], native_wifi_pon[2],
+        snprintf(row, sizeof row, boot_log_dc_fmt_60, native_wifi_pon[0], native_wifi_pon[1], native_wifi_pon[2],
                  native_wifi_pon[3], native_wifi_pon[4], native_wifi_pon[5], native_wifi_pon[6], native_wifi_pon[7], native_wifi_pon[8], native_wifi_pon[9], native_wifi_pon[10]);
         at = put(out, at, cap, row, sizeof row);
       }
@@ -1974,7 +2006,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                  native_wifi_mhi[8], native_wifi_mhi[9], native_wifi_mhi[10], native_wifi_mhi[11], native_wifi_mhi[12], native_wifi_mhi[13], native_wifi_mhi[14], native_wifi_mhi[15]);
         at = put(out, at, cap, row, sizeof row);
         if (&native_wifi_mhi_ms) {
-          snprintf(row, sizeof row, "[wifi-mhi-ms] smmu-substep=%u last-smmu-access=%x buffers=%u found=%u read=%u smmu=%u sbl=%u ctx=%u end=%u", native_wifi_mhi[12], native_wifi_mhi_ms[7], native_wifi_mhi_ms[0], native_wifi_mhi_ms[1],
+          snprintf(row, sizeof row, boot_log_dc_fmt_61, native_wifi_mhi[12], native_wifi_mhi_ms[7], native_wifi_mhi_ms[0], native_wifi_mhi_ms[1],
                    native_wifi_mhi_ms[2], native_wifi_mhi_ms[3], native_wifi_mhi_ms[4], native_wifi_mhi_ms[5], native_wifi_mhi_ms[6]);
           at = put(out, at, cap, row, sizeof row);
         }
