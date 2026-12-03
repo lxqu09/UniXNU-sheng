@@ -21,8 +21,8 @@ typedef struct {
     uint64_t idle_ns;           /* Quiet span before dropping to floor, default 400 ms */
     uint64_t display_bound_ns;  /* Max age of display fence wait to trigger L8 boost, default 250 ms */
     bool display_wake;          /* Enable display-wait early wake & boost */
-    int32_t max_mc;             /* GPU cooldown threshold (millidegrees C), default 90000 (90 C) */
-    int32_t hyst_mc;            /* Thermal ramp band below max_mc (millidegrees C), default 5000 (5 C -> 85..90 C) */
+    int32_t max_mc;             /* GPU cooldown threshold (millidegrees C), default 95000 (95 C) */
+    int32_t hyst_mc;            /* Thermal ramp band below max_mc (millidegrees C), default 5000 (5 C -> 90..95 C) */
 } ShengGpuDcvsConfig;
 
 typedef struct {
@@ -158,8 +158,8 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     }
 
     /* Smooth thermal headroom envelope using ThermalProbe GPU TSENS:
-     * default max_mc=90 C, hyst_mc=5 C (resume_mc=85 C, matching SM8550 DTS GPU 85 C passive / 90 C hot).
-     * Full 680 MHz below 85.5 C, smooth nearest-step proportional cap across 85.5..89.5 C, cooldown floor at >= 90 C until <= 85 C. */
+     * default max_mc=95 C, hyst_mc=5 C (resume_mc=90 C, 15 C below SM8550 110 C critical trip, avoiding throttling during
+     * normal 86-89 C gaming equilibrium). Full 680 MHz below 90.5 C, smooth nearest-step cap across 90.5..94.5 C, cooldown >= 95 C. */
     const int32_t resume_mc = cfg->max_mc - cfg->hyst_mc;
     if (in->gpu_mc != SHENG_GPU_THERMAL_NONE) {
         if (in->gpu_mc >= cfg->max_mc) st->cooling = true;

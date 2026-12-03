@@ -1899,6 +1899,7 @@ extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import))
 extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
+extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 void sheng_gpu_note_display_wait(void);
 }
 uint64_t gDcvsLastDisplayWait = 0, gDcvsPendingDisplayWait = 0;
@@ -2000,7 +2001,7 @@ void gpuDcvsThread(void *, wait_result_t) {
         bootArg("gpu-dcvs-active-min", 6),
         bootArg("gpu-dcvs-idle-ms", 400),
         bootArg("gpu-dcvs-display-wake", 1) != 0,
-        bootArg("gpu-dcvs-max-c", 90),
+        bootArg("gpu-dcvs-max-c", 95),
         bootArg("gpu-dcvs-hyst-c", 5));
     gDcvsDisplayWake = cfg.display_wake;
     const unsigned floor = cfg.floor;
@@ -2034,11 +2035,25 @@ void gpuDcvsThread(void *, wait_result_t) {
         return native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0] + native_adreno_method_stats[21][0];
     };
     uint32_t lastSubmits = gpuSubmits();
-    bool idle = false, eligible = false;
+    bool idle = false, eligible = false, wasSleeping = false;
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
     uint64_t floorIdleSince = lastT;
     unsigned sleepMs = 16;
     for (;;) {
+        if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
+            wasSleeping = true;
+            eligible = false;
+            IOSleep(50);
+            continue;
+        }
+        if (wasSleeping) {
+            wasSleeping = false;
+            lastBusy = gpuBusyTicks();
+            lastT = mach_absolute_time();
+            idleSince = lastT;
+            floorIdleSince = lastT;
+            lastSubmits = gpuSubmits();
+        }
         (void)waitForGpuDemand(eligible, sleepMs, lastT);
         (void)__atomic_exchange_n(&gDcvsPendingDisplayWait, uint64_t(0), __ATOMIC_ACQ_REL);
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();

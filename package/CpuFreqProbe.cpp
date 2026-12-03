@@ -77,6 +77,7 @@ extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_lmh[3][8] __attribute__((weak_import));
+extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
 uint64_t sheng_cpu_idle_mach(int cpu);
 }
@@ -658,9 +659,20 @@ void governorThread(void *, wait_result_t) {
     uint32_t changes[3] = {};
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
-    bool active = false;
+    bool active = false, wasSleeping = false;
     uint32_t memTier = 0, memDown = 0;
     for (;;) {
+        if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
+            if (gMemBcm.ready && gMemBcm.inFlight) reclaimMemBcmInFlight();
+            wasSleeping = true;
+            IOSleep(50);
+            continue;
+        }
+        if (wasSleeping) {
+            wasSleeping = false;
+            lastT = mach_absolute_time();
+            for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
+        }
         IOSleep(active ? 8 : 16);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;

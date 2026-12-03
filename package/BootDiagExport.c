@@ -807,6 +807,8 @@ extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern volatile uint32_t native_gpu_dcvs_extra[5] __attribute__((weak_import));
 extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_import));
 extern volatile uint32_t sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
+extern volatile int32_t sheng_sleep_stats[8] __attribute__((weak_import));
+extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));
 extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
@@ -965,6 +967,13 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     for (unsigned ti = 0; ti < 2; ++ti) {
       if (sheng_thermal_row(ti, trow, sizeof trow)) DD_PUT(f_row, trow);
     }
+  }
+  if (&sheng_sleep_stats) {
+    static const char f_slp[] BL_DC_STR =
+      "[sleep] stage=%d sleeps=%d lid=%d pwr=%d will=%d woke=%d btn_stage=%d btn_irqs=%d btn_rpts=%d\n";
+    const volatile int32_t *bs = &native_buttons_stats ? native_buttons_stats : NULL;
+    DD_PUT(f_slp, sheng_sleep_stats[0], sheng_sleep_stats[1], sheng_sleep_stats[2], sheng_sleep_stats[3],
+           sheng_sleep_stats[6], sheng_sleep_stats[7], bs ? bs[0] : 0, bs ? bs[1] : 0, bs ? bs[2] : 0);
   }
 #pragma clang diagnostic pop
   text[len] = 0;

@@ -80,6 +80,7 @@ volatile uint32_t native_thermal_info[9];
 volatile uint32_t native_thermal_over[3];
 volatile int32_t native_thermal_now[8];
 volatile uint32_t native_thermal_lmh[3][8];
+volatile uint32_t sheng_system_sleeping;
 static bool hostSharedHeld;
 bool sm8550_apps_smmu_lock(void) { if (hostSharedHeld) return false; hostSharedHeld = true; return true; }
 void sm8550_apps_smmu_unlock(void) { hostSharedHeld = false; }

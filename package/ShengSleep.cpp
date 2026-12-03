@@ -50,7 +50,11 @@ extern "C" {extern volatile int32_t native_buttons_stats[10] __attribute__((weak
 extern "C" {extern volatile int32_t native_keyboard_stats[17] __attribute__((weak_import));}
 // [0] stage (1 probing, 2 registered, negatives: the step that failed), [1] sleeps, [2] lid wakes, [3] power wakes, [4] lid reads closed
 // while asleep, [5] last registration answer, [6] will-sleep notifications, [7] has-powered-on notifications
-extern "C" {volatile int32_t sheng_sleep_stats[8];}
+extern "C" {
+volatile int32_t sheng_sleep_stats[8];
+// 1 between kIOMessageSystemWillSleep and kIOMessageSystemHasPoweredOn/WillNotSleep so board governor threads quiesce MMIO/RPMh/HFI.
+volatile uint32_t sheng_system_sleeping;
+}
 
 namespace {
 constexpr uint32_t kIo = 0x4, kIntrCfg = 0x8, kIntrStatus = 0xc;
@@ -129,15 +133,20 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
     case kIOMessageSystemWillSleep:
+        __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
         gLidClosedAtSleep = lidClosed();
         sheng_sleep_stats[6] = sheng_sleep_stats[6] + 1;
         IOLog("sheng sleep: sleeping, lid %s; wakes by lid %s, power key %s\n", gLidClosedAtSleep ? "closed" : "open",
               lidArmed() ? "yes" : "NO", powerArmed() ? "yes" : "NO");
         break;
+    case kIOMessageSystemWillNotSleep:
+        __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        break;
     case kIOMessageSystemWillPowerOn:
         if (root && gSource != ShengWakeNone) root->claimSystemWakeEvent(root, kWakeEventSource, gSource == ShengWakeLid ? "sheng lid" : "sheng power");
         break;
     case kIOMessageSystemHasPoweredOn: {
+        __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         sheng_sleep_stats[7] = sheng_sleep_stats[7] + 1;
         // asleep_ticks are counter ticks (CNTFRQ), not the Mach timebase.

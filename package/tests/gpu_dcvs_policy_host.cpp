@@ -145,24 +145,27 @@ void testActiveFloorAndAntiSawtoothHysteresis() {
 }
 
 void testThermalHeadroomAndCoolingHysteresis() {
-    const auto cfg = sheng_gpu_dcvs_make_config(3, 6, 400, true, 90, 5); // 85..90 C band
+    const auto cfg = sheng_gpu_dcvs_make_config(3, 6, 400, true, 95, 5); // 90..95 C band
     ShengGpuDcvsState st = {};
     auto in = baseInput(8);
     in.sum_busy = 14000000ull; // 87.5% busy -> wants L8
 
-    // 85.0 C: full 680 MHz (L8), not warm_capped, eligible for wake when below top
-    in.gpu_mc = 85000;
+    // 88.8 C (steady-state gaming) and 90.0 C: full 680 MHz (L8), not warm_capped
+    in.gpu_mc = 88800;
     auto d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     CHECK(d.want == 8 && !d.warm_capped && !d.cooling_sample && !st.cooling);
+    in.gpu_mc = 90000;
+    d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    CHECK(d.want == 8 && !d.warm_capped && !d.cooling_sample && !st.cooling);
 
-    // 85.4 C: rounded headroom keeps full 680 MHz (L8), no premature drop right above 85 C
-    in.gpu_mc = 85400;
+    // 90.4 C: rounded headroom keeps full 680 MHz (L8), no premature drop right above 90 C
+    in.gpu_mc = 90400;
     d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     CHECK(d.want == 8 && !d.warm_capped && !st.cooling);
 
-    // 86.0 C -> L7 (615 MHz), 87.0 C -> L6 (550 MHz), 88.0 C -> L5 (475 MHz), 89.0 C -> L4 (401 MHz), 89.6 C -> L3 (348 MHz)
+    // 91.0 C -> L7 (615 MHz), 92.0 C -> L6 (550 MHz), 93.0 C -> L5 (475 MHz), 94.0 C -> L4 (401 MHz), 94.6 C -> L3 (348 MHz)
     const struct { int32_t mc; unsigned expect; } ladder[] = {
-        {86000, 7}, {87000, 6}, {88000, 5}, {89000, 4}, {89600, 3},
+        {91000, 7}, {92000, 6}, {93000, 5}, {94000, 4}, {94600, 3},
     };
     for (const auto &pt : ladder) {
         in.gpu_mc = pt.mc;
@@ -170,19 +173,19 @@ void testThermalHeadroomAndCoolingHysteresis() {
         CHECK(d.want == pt.expect && d.warm_capped && !d.cooling_sample && !st.cooling);
     }
 
-    // 90.0 C enters cooling latch -> floor L3
-    in.gpu_mc = 90000;
+    // 95.0 C enters cooling latch -> floor L3
+    in.gpu_mc = 95000;
     d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     CHECK(d.want == 3 && d.cooling_sample && st.cooling);
     CHECK(!sheng_gpu_dcvs_eligible(&cfg, st.cooling, in.gpu_mc, 3));
 
-    // Cooling latch holds at 86.0 C (above 85 C resume)
-    in.gpu_mc = 86000;
+    // Cooling latch holds at 91.0 C (above 90 C resume)
+    in.gpu_mc = 91000;
     d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     CHECK(d.want == 3 && d.cooling_sample && st.cooling);
 
-    // Exits cooling cleanly at <= 85.0 C -> back to L8
-    in.gpu_mc = 85000;
+    // Exits cooling cleanly at <= 90.0 C -> back to L8
+    in.gpu_mc = 90000;
     d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     CHECK(d.want == 8 && !d.cooling_sample && !d.warm_capped && !st.cooling);
 
