@@ -1119,9 +1119,12 @@ static void touchThread(void *, wait_result_t) {
                             hadContacts = false;
                             native_touch_contacts = 0;
                         }
+                        lastFingerCount = 0;
+                        emptyFingerFrames = 0;
+                        suppressFingerBurst = false;
                     }
                     shengPen::Point point = {};
-                    if (penEnabled && shengPen::decode(payload, point)) {
+                    if (penEnabled && shengPen::decode(payload, NVT_THP_PAYLOAD_LEN, penActive, point)) {
                         lastPen = mach_absolute_time();
                         touch_doze_contact(&doze, lastPen);
                         uint32_t blePressure = 0, bleButtons = 0;
