@@ -530,14 +530,14 @@ require((BLUETOOTH / 'include/qbt.h').exists(), 'QcaBluetooth module directory')
 # Upstream QcomDevAuth (#145) stays gated off while local ShengDevauth owns QTEE/RPMB/cover.
 USE_UPSTREAM_QCOM_DEVAUTH = False
 board_objects = []
-for stem, extra in [('CpuFreqProbe', ()), ('ThermalProbe', ()), ('BoardClock', ()), ('GpuMemoryPool', ()), ('WifiProbe', ('-I', str(WIFI / 'include'))),
-                    ('BluetoothProbe', ('-I', str(BLUETOOTH / 'include'), '-I', str(ROOT / 'kits/Sm8550Platform'))),
-                    ('AdspProbe', ()), ('AudioProbe', ()),
-                    ('BacklightProbe', ()), ('DisplayTimingProbe', ()), ('BatteryProbe', ()), ('KeyboardProbe', ()),
-                    *((('QcomDevAuth', ()),) if USE_UPSTREAM_QCOM_DEVAUTH else ()), ('ShengSleep', ()), ('FingerprintProbe', ()),
+for stem, extra in [('CpuFreqProbe', ()), ('ThermalProbe', ('-Os',)), ('BoardClock', ('-Os',)), ('GpuMemoryPool', ('-Os',)), ('WifiProbe', ('-I', str(WIFI / 'include'))),
+                    ('BluetoothProbe', ('-I', str(BLUETOOTH / 'include'), '-I', str(ROOT / 'kits/Sm8550Platform'), '-Os')),
+                    ('AdspProbe', ('-Os',)), ('AudioProbe', ()),
+                    ('BacklightProbe', ('-Os',)), ('DisplayTimingProbe', ('-Os',)), ('BatteryProbe', ('-Os',)), ('KeyboardProbe', ('-Os',)),
+                    *((('QcomDevAuth', ('-Os',)),) if USE_UPSTREAM_QCOM_DEVAUTH else ()), ('ShengSleep', ('-Os',)), ('FingerprintProbe', ('-Os',)),
                     # The keyboard cover's token from the devauth application in QTEE (keyboard=1, keyboard-auth): macOS builds only
                     # (on iPadOS 27 the cover still locks after 7 requests), with its three C layers below.
-                    *([('ShengDevauthProbe', ())] if (MACOS and not USE_UPSTREAM_QCOM_DEVAUTH) else []),
+                    *([('ShengDevauthProbe', ('-Os',))] if (MACOS and not USE_UPSTREAM_QCOM_DEVAUTH) else []),
                     # GPU power, GMU and the Metal accelerator publication (gpu-power, gpu-metal), as on iPadOS 17.
                     ('GpuPowerProbe', tuple(x for d in ('drivers/Adreno740', 'kits/ArmSmmu4K', 'kits/AdrenoFirmware', 'kits/AdrenoPM4',
                                                         'kits/Sm8550Platform') for x in ('-I', str(ROOT / d))))]:
