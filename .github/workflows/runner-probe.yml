@@ -1,0 +1,31 @@
+name: runner probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  macos26:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - run: uname -a && /usr/bin/xcodebuild -version && ls /Applications | grep -i xcode
+  macos15:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - run: uname -a && /usr/bin/xcodebuild -version
+  macos14:
+    runs-on: macos-14
+    timeout-minutes: 10
+    steps:
+      - run: uname -a && /usr/bin/xcodebuild -version
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: uname -a
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - run: systeminfo | findstr /C:"OS Name"
