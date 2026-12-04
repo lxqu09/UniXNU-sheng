@@ -142,6 +142,27 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Patch ath12k source lock resolver
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/drivers/Ath12kWifi/tools/fetch-sources.py')
+          s = p.read_text()
+          anchor = '    if revision != source["commit"]:'
+          endmark = 'preserve the existing checkout and select the locked source")'
+          assert s.count(anchor) == 1, 'anchor count %d' % s.count(anchor)
+          start = s.index(anchor)
+          end = s.index(endmark) + len(endmark)
+          old = s[start:end]
+          new = '''    if revision != source["commit"]:
+                  subprocess.run(["git", "-C", str(directory), "fetch", "-q", "--depth", "1", "origin", source["commit"]], check=True)
+                  subprocess.run(["git", "-C", str(directory), "checkout", "-q", "--detach", source["commit"]], check=True)
+                  revision = git(directory, "rev-parse", "HEAD")
+                  if revision != source["commit"]:
+                      raise SystemExit(f"{name}: expected {source['commit']}, found {revision}; preserve the existing checkout and select the locked source")'''
+          p.write_text(s[:start] + new + s[end:])
+          print('patched fetch-sources.py to checkout the locked commit')
+          PY
       - name: Prepare installation
         working-directory: UniXNU
         run: |
