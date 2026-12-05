@@ -49,6 +49,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: device
+          ref: f7534ebc3d94f145986d8e101b740c9dd0463a2e
           submodules: recursive
       - name: Check out core sources
         uses: actions/checkout@v4
