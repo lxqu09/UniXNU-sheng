@@ -244,7 +244,19 @@ jobs:
         working-directory: device
         env:
           NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
-        run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          target = Path('../NativeMetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm')
+          text = target.read_text()
+          needle = '- (MTLForwardProgressUsage)forwardProgressUsage { return (MTLForwardProgressUsage)0; }'
+          if needle in text:
+              target.write_text(text.replace(needle, '/* forwardProgressUsage: MTLForwardProgressUsage needs the macOS 27 SDK; droppable stub. */'))
+              print('patched forwardProgressUsage stub')
+          else:
+              print('forwardProgressUsage stub not present, nothing to do')
+          PY
+          scripts/package.sh --os macos-27 --uefi ../uefi-sheng
       - name: Publish shader inventory
         if: always()
         uses: actions/upload-artifact@v4
