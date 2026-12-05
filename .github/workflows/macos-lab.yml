@@ -64,6 +64,13 @@ jobs:
           ref: 1f116c586fddd35162da7ecb3cf391cdc64bc436
           path: uefi-sheng
           submodules: false
+      - name: Check out NativeMetal sources
+        uses: actions/checkout@v4
+        with:
+          repository: zus12873/NativeMetal
+          ref: 20258a05af5c5648b0feb28f51e0792678073c11
+          path: NativeMetal
+          submodules: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
@@ -235,6 +242,8 @@ jobs:
       - name: Build images
         id: build-images
         working-directory: device
+        env:
+          NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
         run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
       - name: Publish shader inventory
         if: always()
