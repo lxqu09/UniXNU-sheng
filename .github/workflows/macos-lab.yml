@@ -53,15 +53,15 @@ jobs:
       - name: Check out core sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/UniXNU
+          repository: zus12873/UniXNU
           ref: ${{ inputs.core_ref }}
           path: UniXNU
           submodules: recursive
       - name: Check out firmware sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/uefi-sheng
-          ref: 4e782bdcb040f3e5b1754b7f11f28a75e1a98871
+          repository: zus12873/uefi-sheng
+          ref: 1f116c586fddd35162da7ecb3cf391cdc64bc436
           path: uefi-sheng
           submodules: false
       - uses: actions/setup-python@v5
