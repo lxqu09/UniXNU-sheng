@@ -1,0 +1,35 @@
+name: shrink-data-seed
+
+on:
+  workflow_dispatch:
+    inputs:
+      gib:
+        description: Target Data seed size in GiB
+        required: true
+        default: "80"
+
+permissions:
+  contents: read
+
+jobs:
+  shrink:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the source Data seed
+        run: |
+          curl -L --retry 5 --retry-delay 3 -o seed-data.dbr \
+            https://github.com/lxqu09/UniXNU-sheng/releases/download/seed-src/data.dbr
+          shasum -a 256 seed-data.dbr
+      - name: Shrink the Data seed
+        run: |
+          python3 scripts/seed-data-resize.py --gib "${{ inputs.gib }}" seed-data.dbr data-small.dbr
+          shasum -a 256 data-small.dbr | tee data-small.dbr.sha256
+      - name: Upload the shrunk seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-small-seed
+          path: |
+            data-small.dbr
+            data-small.dbr.sha256
+          retention-days: 7
